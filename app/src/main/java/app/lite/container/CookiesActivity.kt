@@ -232,9 +232,33 @@ class CookiesActivity : Activity() {
 
     private fun scopeLabel() = site ?: "semua situs"
 
+    /** Puts [text] on the clipboard. Android cannot pass more than about a megabyte between apps, and trying ends the app. */
+    private fun toClipboard(label: String, text: String): Boolean {
+        if (text.length > MAX_CLIP) {
+            notice("Terlalu besar untuk disalin", "Teks ini melebihi batas papan klip Android. Pakai Simpan untuk menulisnya ke file, atau salin per situs.")
+            return false
+        }
+        return try {
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+            true
+        } catch (_: RuntimeException) {
+            notice("Tidak bisa menyalin", "Papan klip menolak teks ini. Pakai Simpan untuk menulisnya ke file.")
+            false
+        }
+    }
+
     private fun copy(text: String, count: Int) {
-        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("cookies", text))
-        toast("$count cookie ${scopeLabel()} disalin")
+        if (toClipboard("cookies", text)) toast("$count cookie ${scopeLabel()} disalin")
+    }
+
+    /** Opens the system file picker; a device without one gets a message instead of a crash. */
+    private fun pick(intent: Intent, request: Int) {
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, request)
+        } catch (_: android.content.ActivityNotFoundException) {
+            notice("Tidak ada pemilih berkas", "Perangkat ini tidak punya aplikasi Files untuk memilih lokasi. Pakai Salin atau Tempel teks.")
+        }
     }
 
     private fun copyMenu() {
@@ -259,8 +283,7 @@ class CookiesActivity : Activity() {
             return
         }
         pendingExport = CookieText.toJson(list)
-        @Suppress("DEPRECATION")
-        startActivityForResult(
+        pick(
             Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
                 .putExtra(Intent.EXTRA_TITLE, "cookies-${site ?: "semua"}.json"), REQ_SAVE
         )
@@ -271,10 +294,7 @@ class CookiesActivity : Activity() {
             val input = field("Tempel cookie di sini", "", multiline = true).apply { minLines = 6 }
             Sheet(this, "Tempel cookie").add(input).action("Impor") { importText(input.text.toString()) }.cancel().show()
         },
-        Choice("Pilih file") {
-            @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_OPEN)
-        },
+        Choice("Pilih file") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_OPEN) },
     ))
 
     private fun moreMenu() {
@@ -333,8 +353,20 @@ class CookiesActivity : Activity() {
                     else importText(bytes.toString(Charsets.UTF_8))
                 }
                 REQ_SAVE -> {
-                    contentResolver.openOutputStream(uri, "wt")!!.use { it.write(pendingExport.toByteArray()) }
-                    toast("Tersimpan")
+                    val text = pendingExport
+                    pendingExport = ""
+                    if (text.isEmpty()) {
+                        // Android closed this screen while the picker was open, and the text went with it.
+                        // An empty file must not be left behind looking like a saved session.
+                        try {
+                            android.provider.DocumentsContract.deleteDocument(contentResolver, uri)
+                        } catch (_: Exception) {
+                        }
+                        notice("Belum tersimpan", "Layar ini sempat ditutup sistem sebelum file ditulis. Ketuk Simpan sekali lagi.")
+                    } else {
+                        contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
+                        toast("Tersimpan")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -381,8 +413,7 @@ class CookiesActivity : Activity() {
             }
         if (old != null) {
             sheet.action("Salin nilai", filled = false) {
-                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(old.name, old.value))
-                toast("Nilai ${old.name} disalin")
+                if (toClipboard(old.name, old.value)) toast("Nilai ${old.name} disalin")
             }
             sheet.action("Hapus cookie", filled = false, color = pal.red) {
                 store.delete(old)
@@ -394,6 +425,8 @@ class CookiesActivity : Activity() {
 
     companion object {
         private const val MAX_IMPORT = 8 * 1024 * 1024
+        /** Longest text handed to the clipboard, in characters. A character can take two bytes in transit. */
+        private const val MAX_CLIP = 400_000
         private const val REQ_OPEN = 30
         private const val REQ_SAVE = 31
     }

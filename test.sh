@@ -7,6 +7,8 @@ cd "$(dirname "$0")"
 rust_log="${TMPDIR:-/tmp}/prismacore-test.log"
 (cd core && cargo test > "$rust_log" 2>&1) || status=1
 grep -E "^test |test result|panicked|assertion|left:|right:" "$rust_log" || true
+# The script that removes WebRTC from proxied pages, if Node is here to run it.
+if command -v node >/dev/null 2>&1; then node tools/rtc_guard_test.js || status=1; fi
 # The same core as a library for this machine, so the stress tests can drive it through JNI.
 (cd core && cargo build --release 2>&1 | tail -1)
 export PRISMACORE_HOST_DIR="${CARGO_TARGET_DIR:-$PWD/core/target}/release"

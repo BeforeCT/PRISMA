@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
-fn runtime() -> &'static Runtime {
-    static RT: OnceLock<Runtime> = OnceLock::new();
+/// The shared runtime. Starting it can fail (no threads or file descriptors
+/// left); that is an error for the caller to show, never a reason to end the app.
+fn runtime() -> Result<&'static Runtime, String> {
+    static RT: OnceLock<Result<Runtime, String>> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -19,36 +21,39 @@ fn runtime() -> &'static Runtime {
             .enable_io()
             .enable_time()
             .build()
-            .expect("tokio runtime")
+            .map_err(|e| format!("cannot start the proxy core: {e}"))
     })
+    .as_ref()
+    .map_err(|e| e.clone())
 }
 
-fn servers() -> &'static Mutex<HashMap<u16, JoinHandle<()>>> {
+fn servers() -> std::sync::MutexGuard<'static, HashMap<u16, JoinHandle<()>>> {
     static S: OnceLock<Mutex<HashMap<u16, JoinHandle<()>>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(HashMap::new()))
+    // A poisoned lock still guards a usable map.
+    S.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Starts a forwarder on `127.0.0.1:<random port>` for the given proxy string
 /// and returns the port.
 pub fn start(proxy: &str) -> Result<u16, String> {
     let upstream = parse::parse(proxy)?.upstream;
-    let rt = runtime();
+    let rt = runtime()?;
     let listener = rt
         .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
         .map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let handle = rt.spawn(net::serve(listener, upstream));
-    servers().lock().unwrap().insert(port, handle);
+    servers().insert(port, handle);
     Ok(port)
 }
 
 /// Stops a forwarder and drops all of its open tunnels.
 pub fn stop(port: u16) {
-    let handle = servers().lock().unwrap().remove(&port);
-    if let Some(h) = handle {
+    let handle = servers().remove(&port);
+    if let (Some(h), Ok(rt)) = (handle, runtime()) {
         h.abort();
         // Wait until the listener and its tunnels are really gone.
-        let _ = runtime().block_on(h);
+        let _ = rt.block_on(h);
     }
 }
 
@@ -58,7 +63,7 @@ pub fn check(proxy: &str, timeout: Duration) -> Result<(u128, String, String), S
     let parsed = parse::parse(proxy)?;
     let Some(base) = parsed.upstream else {
         let t = Instant::now();
-        let body = runtime().block_on(net::probe(None, timeout)).map_err(|e| e.to_string())?;
+        let body = runtime()?.block_on(net::probe(None, timeout)).map_err(|e| e.to_string())?;
         return Ok((t.elapsed().as_millis(), String::new(), body));
     };
     let kinds: &[Kind] = if parsed.explicit_scheme { &[base.kind] } else { &[Kind::Http, Kind::Socks5, Kind::Socks4, Kind::Https] };
@@ -66,7 +71,7 @@ pub fn check(proxy: &str, timeout: Duration) -> Result<(u128, String, String), S
     for &kind in kinds {
         let candidate = Upstream { kind, ..base.clone() };
         let t = Instant::now();
-        match runtime().block_on(net::probe(Some(&candidate), timeout)) {
+        match runtime()?.block_on(net::probe(Some(&candidate), timeout)) {
             Ok(body) => return Ok((t.elapsed().as_millis(), parse::canonical(&candidate), body)),
             Err(e) => last = format!("{}: {e}", kind.scheme()),
         }

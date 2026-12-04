@@ -456,9 +456,17 @@ class CookieStore(
         // Replaced by a newer snapshot, or completed by finishPending.
         if (running[pid] !== job) return
         val until = clock() + budgetMs
-        while (job.marks.hasNext()) {
-            readMark(job.marks.next(), job.out)
-            if (clock() >= until) break
+        try {
+            while (job.marks.hasNext()) {
+                readMark(job.marks.next(), job.out)
+                if (clock() >= until) break
+            }
+        } catch (_: RuntimeException) {
+            // WebView went away under the read (updated, disabled, or the profile's data was removed).
+            // The previous snapshot stays; nothing waits on this one any longer.
+            running.remove(pid, job)
+            settled()
+            return
         }
         if (job.marks.hasNext()) later { slice(job, SLICE_MS) } else job.done()
     }
@@ -491,6 +499,11 @@ class CookieStore(
          */
         fun whenIdle(then: () -> Unit) {
             if (running.isEmpty()) then() else waiting.add(then)
+        }
+
+        /** Stops reading the cookies of a profile that is being deleted. */
+        fun cancel(pid: Long) {
+            if (running.remove(pid) != null) settled()
         }
 
         private fun settled() {

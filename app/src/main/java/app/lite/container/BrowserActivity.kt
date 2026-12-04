@@ -115,7 +115,11 @@ class BrowserActivity : Activity() {
         if (profile.activeProxy.isBlank()) {
             ProxyController.getInstance().clearProxyOverride(direct) { startWeb() }
         } else {
-            port = Core.start(profile.activeProxy)
+            port = Native.start(profile.activeProxy)
+            if (port == Native.NO_LIBRARY) {
+                fail("Aplikasi tidak lengkap", Native.MISSING)
+                return
+            }
             if (port <= 0) {
                 fail("Proxy tidak valid", "Edit profil ini dan periksa alamat proxynya.")
                 return
@@ -290,7 +294,7 @@ class BrowserActivity : Activity() {
         if (saved.isEmpty()) {
             newTab(home)
         } else {
-            saved.forEach { tabs.add(Tab(it.url, it.title)) }
+            saved.take(MAX_TABS).forEach { tabs.add(Tab(it.url, it.title)) }
             select(active.coerceIn(0, tabs.size - 1))
         }
     }
@@ -309,6 +313,9 @@ class BrowserActivity : Activity() {
             displayZoomControls = false
             loadWithOverviewMode = true
             useWideViewPort = true
+            // Pages come from the web only; nothing on the device is readable through a tab.
+            allowFileAccess = false
+            allowContentAccess = false
             // Links that ask for a new window open as a new tab.
             setSupportMultipleWindows(true)
             if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
@@ -320,6 +327,8 @@ class BrowserActivity : Activity() {
         w.addJavascriptInterface(Downloads.Bridge(this), Downloads.BRIDGE)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(w, Downloads.HOOK_JS, setOf("*"))
+            // WebRTC would show the device's real IP to the page, past the proxy.
+            if (profile.activeProxy.isNotBlank()) WebViewCompat.addDocumentStartJavaScript(w, Web.RTC_GUARD_JS, setOf("*"))
         }
         w.setFindListener { activeMatch, count, done ->
             if (done && isCurrent(tab)) findCount.text = if (count == 0) "0" else "${activeMatch + 1}/$count"
@@ -339,6 +348,10 @@ class BrowserActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                // On a WebView without document-start scripts this is the earliest point available.
+                if (profile.activeProxy.isNotBlank() && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    view.evaluateJavascript(Web.RTC_GUARD_JS, null)
+                }
                 tab.url = url
                 if (isCurrent(tab)) {
                     if (!urlBar.hasFocus()) urlBar.setText(shown(url))
@@ -374,7 +387,7 @@ class BrowserActivity : Activity() {
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                 // Only a tap may open a tab; scripted pop-ups are dropped.
-                if (!isUserGesture || destroyed) return false
+                if (!isUserGesture || destroyed || tabs.size >= MAX_TABS) return false
                 val child = Tab("")
                 child.web = try {
                     createWeb(child)
@@ -473,7 +486,7 @@ class BrowserActivity : Activity() {
                     return@action
                 }
             }
-            toast("Mengunduh ke ${Downloads.FOLDER}")
+            toast("Mengunduh ke ${Downloads.where}")
         }.cancel().show()
     }
 
@@ -484,14 +497,15 @@ class BrowserActivity : Activity() {
                 Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             )
         } catch (_: Exception) {
-            notice("Tidak ada aplikasi pembuka", "Berkas tersimpan sebagai ${d.name} di ${Downloads.FOLDER}. Buka lewat aplikasi File.")
+            notice("Tidak ada aplikasi pembuka", "Berkas tersimpan sebagai ${d.name} di ${Downloads.where}. Buka lewat aplikasi File.")
         }
     }
 
     private fun downloadSheet() {
         val p = pal
-        val mine = Downloads.items.filter { it.pid == profile.id }
-        val sheet = Sheet(this, "Unduhan", if (mine.isEmpty()) "Belum ada unduhan di sesi ini. Berkas yang sudah diunduh ada di ${Downloads.FOLDER}." else null)
+        // The newest ones; a sheet with thousands of rows would freeze the screen.
+        val mine = Downloads.items.filter { it.pid == profile.id }.take(MAX_SHEET_ROWS)
+        val sheet = Sheet(this, "Unduhan", if (mine.isEmpty()) "Belum ada unduhan di sesi ini. Berkas yang sudah diunduh ada di ${Downloads.where}." else null)
         val lines = ArrayList<Pair<Download, TextView>>()
         if (mine.isNotEmpty()) {
             val group = LinearLayout(this).apply {
@@ -568,14 +582,14 @@ class BrowserActivity : Activity() {
         val tab = tabs.getOrNull(current) ?: return
         val choices = ArrayList<Choice>()
         if (!link.isNullOrEmpty()) {
-            choices.add(Choice("Buka di tab baru") { newTab(link) })
+            if (Web.loadable(link)) choices.add(Choice("Buka di tab baru") { newTab(link) })
             choices.add(Choice("Salin tautan") { copy(link, "Tautan disalin") })
             choices.add(Choice("Unduh tautan") { askDownload(tab, link, null, null, null, -1) })
             choices.add(Choice("Bagikan tautan") { share(link) })
         }
         if (!image.isNullOrEmpty()) {
             choices.add(Choice("Unduh gambar") { askDownload(tab, image, null, null, null, -1) })
-            if (image.startsWith("http")) choices.add(Choice("Buka gambar di tab baru") { newTab(image) })
+            if (Web.loadable(image)) choices.add(Choice("Buka gambar di tab baru") { newTab(image) })
         }
         actionSheet(null, (link ?: image).orEmpty().take(200), choices)
     }
@@ -703,6 +717,14 @@ class BrowserActivity : Activity() {
 
     private fun newTab(url: String) {
         if (!ready) return
+        if (!Web.loadable(url)) {
+            toast("Alamat ini tidak bisa dibuka di sini.")
+            return
+        }
+        if (tabs.size >= MAX_TABS) {
+            toast("Paling banyak $MAX_TABS tab per profil. Tutup tab lain dulu.")
+            return
+        }
         tabs.add(Tab(url))
         select(tabs.size - 1)
     }
@@ -719,7 +741,7 @@ class BrowserActivity : Activity() {
         val w = tab.web ?: try {
             createWeb(tab).also {
                 tab.web = it
-                if (tab.url.isNotEmpty()) it.loadUrl(tab.url)
+                if (Web.loadable(tab.url)) it.loadUrl(tab.url)
             }
         } catch (e: RuntimeException) {
             // WebView itself could not start: missing, disabled, or being updated by the Play Store.
@@ -730,9 +752,13 @@ class BrowserActivity : Activity() {
         w.onResume()
         urlBar.setText(shown(w.url ?: tab.url))
         showProgress(w.progress.takeIf { tab.url.isNotEmpty() } ?: 100)
-        tabCount.text = if (tabs.size > 99) "99" else tabs.size.toString()
+        showTabCount()
         showStar()
         trimBackground()
+    }
+
+    private fun showTabCount() {
+        tabCount.text = if (tabs.size > 99) "99" else tabs.size.toString()
     }
 
     /** Frees the WebViews of the least recently used background tabs; the tabs themselves stay. */
@@ -767,7 +793,7 @@ class BrowserActivity : Activity() {
             }
             else -> {
                 if (index < current) current--
-                tabCount.text = tabs.size.toString()
+                showTabCount()
             }
         }
     }
@@ -796,7 +822,9 @@ class BrowserActivity : Activity() {
         val p = pal
         val url = pageUrl()
         val here = if (url.startsWith("http")) db.findBookmark(profile.id, url) else null
-        val all = db.bookmarks(profile.id)
+        val every = db.bookmarks(profile.id)
+        // A sheet builds one row per entry, so a very long list is cut off rather than freezing the screen.
+        val all = every.take(MAX_SHEET_ROWS)
         val sheet = Sheet(this, "Bookmark", if (all.isEmpty()) "Belum ada bookmark. Simpan halaman yang sering dibuka supaya bisa dibuka dari profil mana pun." else null)
         if (all.isNotEmpty()) {
             val group = LinearLayout(this).apply {
@@ -833,7 +861,8 @@ class BrowserActivity : Activity() {
                 })
             }
             sheet.add(group, 12)
-            sheet.add(text("Ketuk untuk membuka, tahan untuk membuka di tab baru.", Type.Footnote, p.label2).apply { gravity = Gravity.CENTER }, 10)
+            val more = every.size - all.size
+            sheet.add(text("Ketuk untuk membuka, tahan untuk membuka di tab baru." + if (more > 0) "\n$more bookmark lain tidak ditampilkan; hapus yang tidak dipakai." else "", Type.Footnote, p.label2).apply { gravity = Gravity.CENTER }, 10)
         }
         when {
             here != null -> sheet.action("Hapus halaman ini dari bookmark", filled = false, color = p.red) {
@@ -885,8 +914,8 @@ class BrowserActivity : Activity() {
         val t = input.trim()
         if (t.isEmpty()) return
         val url = when {
-            t.startsWith("http://") || t.startsWith("https://") -> t
-            t.contains('.') && !t.contains(' ') -> "https://$t"
+            t.startsWith("http://", true) || t.startsWith("https://", true) -> t
+            t.contains('.') && !t.contains(' ') && !t.contains("://") -> "https://$t"
             else -> "https://www.google.com/search?q=" + Uri.encode(t)
         }
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(urlBar.windowToken, 0)
@@ -950,7 +979,8 @@ class BrowserActivity : Activity() {
             db.addHosts(profile.id, fresh)
             savedHosts.addAll(fresh)
         }
-        for (tab in tabs) (tab.web?.url ?: tab.url).takeIf { it.isNotEmpty() }?.let { store?.note(it) }
+        // Only tabs that are loaded can have moved since their last page load was noted.
+        for (tab in tabs) tab.web?.url?.takeIf { it.isNotEmpty() }?.let { store?.note(it) }
         store?.snapshotSoon(web?.url)
         // Remember the open tabs for next time.
         val open = tabs.map { SavedTab(it.web?.url ?: it.url, it.title) }
@@ -1018,7 +1048,7 @@ class BrowserActivity : Activity() {
         }
         tabs.clear()
         current = -1
-        if (port > 0) Core.stop(port)
+        if (port > 0) Native.stop(port)
         if (owner === this) {
             owner = null
             if (port > 0) ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
@@ -1032,6 +1062,10 @@ class BrowserActivity : Activity() {
 
     companion object {
         private const val REQ_FILE = 20
+        /** Most tabs one profile may have open. */
+        private const val MAX_TABS = 100
+        /** Most rows a bookmark or download sheet builds. */
+        private const val MAX_SHEET_ROWS = 200
         /** Background tabs that keep a live WebView. */
         private const val LIVE_BACKGROUND_TABS = 2
         /** Longest address shown in the address bar or passed to the cookie screen. */

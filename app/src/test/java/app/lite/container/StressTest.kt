@@ -208,6 +208,205 @@ class StressTest {
         assertTrue("creating 4000 profiles took $second ms", second < 30_000)
     }
 
+    private fun byDescription(root: View, d: String): View =
+        Monkey.clickables(root).firstOrNull { it.contentDescription?.toString() == d } ?: error("no control described '$d'")
+
+    @Test
+    fun manyProfilesAreDeletedInOneGo() {
+        val db = Db.get(ctx)
+        val sql = db.writableDatabase
+        sql.beginTransaction()
+        repeat(3000) { db.insert("Akun ${it + 1}", if (it % 2 == 0) "" else "http://10.0.${it / 250}.${it % 250 + 1}:8080") }
+        sql.setTransactionSuccessful()
+        sql.endTransaction()
+        // Data that must go with its profile, and data that must stay.
+        db.setJar(7, "[{\"name\":\"a\",\"value\":\"b\",\"domain\":\".x.com\"}]", false)
+        db.addHosts(7, listOf("x.com"))
+        db.addBookmark(7, "milik 7", "https://seven.example/")
+        db.addBookmark(0, "bersama", "https://shared.example/")
+        db.saveTabs(7, listOf(SavedTab("https://x.com/", "X")), 0)
+        db.setJar(2999, "[]", false)
+
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        val list = profileList(main)
+        val search = all(content(main), EditText::class.java).single()
+
+        // Pick mode from the header; rows are ticked instead of opened.
+        byDescription(content(main), "Pilih banyak").performClick()
+        idle()
+        assertTrue(texts(content(main)).contains("0 dipilih"))
+        list.onItemClickListener!!.onItemClick(list, null, 0, list.adapter.getItemId(0))
+        list.onItemClickListener!!.onItemClick(list, null, 1, list.adapter.getItemId(1))
+        list.onItemLongClickListener!!.onItemLongClick(list, null, 1, list.adapter.getItemId(1))
+        idle()
+        assertTrue(texts(content(main)).contains("1 dipilih"))
+        assertEquals("ticking a row must not open the profile", null, org.robolectric.Shadows.shadowOf(main).nextStartedActivity)
+
+        // "Pilih semua" follows the search: every profile on the 10.0.3.x proxies, plus the one ticked by hand.
+        search.setText("10.0.3.")
+        idle()
+        val shown = list.adapter.count
+        assertEquals(125, shown)
+        tap(content(main), "Pilih semua")
+        assertTrue(texts(content(main)).contains("126 dipilih"))
+        val each = time { var row: View? = null; for (i in 0 until shown) row = list.adapter.getView(i, row, list) }
+        tap(content(main), "Hapus")
+        assertTrue(texts(sheet()).contains("Hapus 126 profil?"))
+        tap(sheet(), "Hapus 126 profil")
+        assertEquals(2874L, db.count())
+        assertEquals(126, db.trash().size)
+        assertTrue("pick mode ends after deleting", texts(content(main)).contains("Profil"))
+        assertEquals(0, list.adapter.count)
+        search.setText("")
+        idle()
+        assertEquals(2874, list.adapter.count)
+
+        // Backing out of pick mode deletes nothing.
+        byDescription(content(main), "Pilih banyak").performClick()
+        tap(content(main), "Pilih semua")
+        assertTrue(texts(content(main)).contains("2874 dipilih"))
+        @Suppress("DEPRECATION")
+        main.onBackPressed()
+        idle()
+        assertTrue(texts(content(main)).contains("2874 profil"))
+        tap(content(main), "Massal")
+        dialog()!!.dismiss()
+
+        // Everything at once, from a row's menu this time.
+        list.onItemLongClickListener!!.onItemLongClick(list, null, 5, list.adapter.getItemId(5))
+        idle()
+        tap(sheet(), "Pilih banyak")
+        assertTrue(texts(content(main)).contains("1 dipilih"))
+        tap(content(main), "Pilih semua")
+        tap(content(main), "Pilih semua")
+        assertTrue("a second press unticks", texts(content(main)).contains("0 dipilih"))
+        tap(content(main), "Hapus")
+        assertEquals("nothing ticked, nothing asked", null, dialog())
+        tap(content(main), "Pilih semua")
+        val wipe = time {
+            tap(content(main), "Hapus")
+            tap(sheet(), "Hapus 2874 profil")
+        }
+        assertEquals(0L, db.count())
+        assertEquals(3000, db.trash().size)
+        assertEquals(null, db.jar(7))
+        assertEquals(null, db.jar(2999))
+        assertTrue(db.hosts(7).isEmpty() && db.tabs(7).first.isEmpty() && db.ownBookmarks(7).isEmpty())
+        assertEquals("shared bookmarks are nobody's to lose", listOf("bersama"), db.bookmarks(1).map { it.title })
+        assertTrue(texts(content(main)).contains("Belum ada profil"))
+        // With nothing left there is nothing to pick.
+        byDescription(content(main), "Pilih banyak").performClick()
+        assertTrue(texts(content(main)).contains("Profil"))
+
+        // Names made afterwards do not repeat one that still exists.
+        bulk(main, "3", "", "")
+        dialog()?.dismiss()
+        val names = db.ids("").map { db.profile(it)!!.name }
+        db.delete(db.ids("")[0])
+        bulk(main, "2", "", "")
+        dialog()?.dismiss()
+        val after = db.ids("").map { db.profile(it)!!.name }
+        assertEquals("names repeat: $names then $after", after.size, after.toSet().size)
+        report("delete_126_filtered_draw_ms=$each delete_2874_ms=$wipe")
+        assertTrue("deleting 2874 profiles took $wipe ms", wipe < 10_000)
+    }
+
+    @Test
+    fun exportPasswordAndCookieFileSurviveTheScreenBeingClosed() {
+        val db = Db.get(ctx)
+        db.insert("A", "socks5://u:p@h.example:1080")
+        fun result(a: Activity, request: Int, uri: android.net.Uri) {
+            Activity::class.java.getDeclaredMethod("onActivityResult", Int::class.java, Int::class.java, Intent::class.java)
+                .apply { isAccessible = true }.invoke(a, request, Activity.RESULT_OK, Intent().setData(uri))
+        }
+
+        // The user types a password and the file picker opens. Android then destroys the screen
+        // behind the picker and recreates it from its saved state when the picker returns.
+        val first = Robolectric.buildActivity(MainActivity::class.java).setup()
+        idle()
+        tap(content(first.get()), "Ekspor")
+        all(sheet(), EditText::class.java).single().setText("rahasia")
+        tap(sheet(), "Pilih lokasi simpan")
+        val state = android.os.Bundle()
+        first.saveInstanceState(state).pause().stop().destroy()
+        val second = Robolectric.buildActivity(MainActivity::class.java).create(state).start().resume().visible().get()
+        val uri = android.net.Uri.parse("content://prisma.test/backup.lcb")
+        val file = ByteArrayOutputStream()
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerOutputStream(uri, file)
+        result(second, 10, uri)
+        val deadline = System.currentTimeMillis() + 60_000
+        while (System.currentTimeMillis() < deadline) {
+            idle()
+            if (dialog()?.let { texts(it.window!!.decorView).any { t -> t == "Ekspor selesai" || t == "Gagal" } } == true) break
+            Thread.sleep(20)
+        }
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Ekspor selesai"))
+        val bytes = file.toByteArray()
+        assertEquals("the backup was written without the password", "LCB2", String(bytes, 0, 4))
+        assertEquals(Backup.Kind.FULL, Backup.kind(BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia"))
+        dialog()!!.dismiss()
+        second.finish()
+
+        // The cookie screen in the same situation has lost the text it was going to write.
+        // It must say so, not leave an empty file and report success.
+        CookieSources.open = { _, _ -> Monkey.FakeCookies(30) }
+        val cookies = Robolectric.buildActivity(CookiesActivity::class.java, Intent(ctx, CookiesActivity::class.java).putExtra("id", 1L)).setup().get()
+        idle()
+        val empty = ByteArrayOutputStream()
+        val cookieUri = android.net.Uri.parse("content://prisma.test/cookies.json")
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerOutputStream(cookieUri, empty)
+        result(cookies, 31, cookieUri)
+        idle()
+        assertTrue(texts(sheet()).contains("Belum tersimpan"))
+        assertEquals(0, empty.size())
+        dialog()!!.dismiss()
+        // The ordinary case still writes the file.
+        tap(content(cookies), "Simpan")
+        result(cookies, 31, cookieUri)
+        idle()
+        assertEquals(30, CookieText.fromJson(empty.toString("UTF-8")).size)
+        cookies.finish()
+    }
+
+    @Test
+    fun copyingMoreThanTheClipboardHoldsIsRefusedNotFatal() {
+        val db = Db.get(ctx)
+        val pid = db.insert("A", "")
+        val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("x", "sebelumnya"))
+        CookieSources.open = { _, _ -> Monkey.FakeCookies(20_000) }
+        val cookies = Robolectric.buildActivity(CookiesActivity::class.java, Intent(ctx, CookiesActivity::class.java).putExtra("id", pid)).setup().get()
+        idle()
+        // Every site of the profile: several megabytes of JSON.
+        tap(content(cookies), "Salin")
+        tap(sheet(), "JSON (Cookie-Editor)")
+        assertTrue(texts(sheet()).contains("Terlalu besar untuk disalin"))
+        assertEquals("sebelumnya", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        dialog()!!.dismiss()
+        // One site still copies.
+        val list = all(content(cookies), ListView::class.java).single()
+        list.onItemClickListener!!.onItemClick(list, null, 0, 0)
+        idle()
+        tap(content(cookies), "Salin")
+        tap(sheet(), "JSON (Cookie-Editor)")
+        assertTrue(clipboard.primaryClip!!.getItemAt(0).text.toString().startsWith("["))
+        cookies.finish()
+    }
+
+    @Test
+    fun onlyWebAddressesAreOpened() {
+        for (ok in listOf("http://x.com", "https://x.com/a?b#c", "HTTPS://X.COM", "about:blank")) assertTrue(ok, Web.loadable(ok))
+        for (bad in listOf(
+            "", "file:///data/data/app.lite.container/databases/lite.db", "content://media/external/file/1", "javascript:alert(1)",
+            "intent://x#Intent;scheme=http;end", "data:text/html,<script>1</script>", "blob:https://x.com/1", "ftp://x.com/", " https://x.com",
+            "about:config", "chrome://version", "view-source:https://x.com", "httpx://x.com", "x.com",
+        )) assertFalse(bad, Web.loadable(bad))
+        // The script that removes WebRTC is one expression that guards itself.
+        assertTrue(Web.RTC_GUARD_JS.startsWith("(function(){try{") && Web.RTC_GUARD_JS.endsWith("}catch(e){}})()"))
+        assertTrue(Web.RTC_GUARD_JS.contains("'RTCPeerConnection'") && Web.RTC_GUARD_JS.contains("'webkitRTCPeerConnection'"))
+    }
+
     // ---- the Rust core through JNI ----------------------------------------------------------------
 
     /** A proxy in one of the accepted shapes, sometimes with a junk piece spliced in. */

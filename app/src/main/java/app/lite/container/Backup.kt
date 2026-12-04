@@ -360,13 +360,14 @@ object Backup {
         var cookieCount = 0
         val r = JsonReader(InputStreamReader(json, Charsets.UTF_8))
         var formatOk = false
+        // Shared bookmarks already on this device keep their own title.
+        val sharedHere by lazy { db.ownBookmarks(0).mapTo(HashSet()) { it.url } }
         fun addMarks(pid: Long, list: JSONArray?) {
             if (list == null) return
             for (i in 0 until list.length()) {
                 val b = list.optJSONObject(i) ?: continue
                 val url = b.optString("url")
-                // Shared bookmarks already on this device keep their own title.
-                if (url.isNotEmpty() && (pid != 0L || db.ownBookmarks(0).none { it.url == url })) db.addBookmark(pid, b.optString("title"), url)
+                if (url.isNotEmpty() && (pid != 0L || sharedHere.add(url))) db.addBookmark(pid, b.optString("title"), url)
             }
         }
         r.beginObject()

@@ -56,6 +56,34 @@ object Desktop {
         "m.setAttribute('content','width=$VIEWPORT');})()"
 }
 
+/** What the browser will and will not load, and what it injects into pages. */
+object Web {
+    /**
+     * Only web pages are opened. A link on a page can point anywhere, and "open in
+     * new tab" must not turn `file:`, `content:`, `intent:` or `javascript:` addresses
+     * into a way of reading this app's own files or running script in a blank tab.
+     */
+    fun loadable(url: String): Boolean =
+        url.startsWith("http://", true) || url.startsWith("https://", true) || url.equals("about:blank", true)
+
+    /**
+     * Runs in every frame of a profile that uses a proxy, before the page's own
+     * scripts. WebRTC sends UDP straight from the device and ignores the HTTP
+     * proxy, so a page could read the device's real IP address with it. This
+     * removes WebRTC from the page. It closes the usual route (the one IP-leak
+     * test pages and most trackers use); it is not a guarantee against a page
+     * built to get around it. Video calls do not work in such a profile.
+     */
+    const val RTC_GUARD_JS = "(function(){try{" +
+        "var k=['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate','RTCRtpSender','RTCRtpReceiver'];" +
+        "function scrub(w){try{for(var i=0;i<k.length;i++){try{Object.defineProperty(w,k[i],{value:undefined,writable:false,configurable:false})}catch(e){try{w[k[i]]=undefined}catch(f){}}}}catch(e){}}" +
+        "scrub(window);" +
+        "['contentWindow','contentDocument'].forEach(function(n){try{var d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,n);if(!d||!d.get)return;" +
+        "Object.defineProperty(HTMLIFrameElement.prototype,n,{enumerable:d.enumerable,configurable:false,get:function(){var r=d.get.call(this);" +
+        "try{if(r)scrub(n==='contentWindow'?r:r.defaultView)}catch(e){}return r}})}catch(e){}});" +
+        "}catch(e){}})()"
+}
+
 /** Plans the profiles that "Buat massal" creates. */
 object Bulk {
     const val MAX = 5000
@@ -84,8 +112,8 @@ object Bulk {
      *   when there are more profiles than proxies, never leaving one without.
      *
      * [normalize] turns a proxy line into its canonical form, "" for "direct",
-     * or "ERR ..." when it is not a proxy. [existing] is the number of profiles
-     * already stored, used to continue the numbering.
+     * or "ERR ..." when it is not a proxy. [existing] is the highest number already
+     * used, so the numbering continues from there.
      */
     fun plan(prefix: String, count: String, proxyLines: String, existing: Long, normalize: (String) -> String): Plan {
         val name = prefix.trim().ifEmpty { "Profil" }
@@ -184,21 +212,34 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         if (oldVersion < 5) db.execSQL(TABS)
     }
 
+    /** The WHERE clause and its arguments for a search of name and proxy; none for a blank search. */
+    private fun matching(filter: String): Pair<String, Array<String>?> {
+        if (filter.isBlank()) return "" to null
+        val like = "%" + filter.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return " WHERE name LIKE ? ESCAPE '\\' OR proxy LIKE ? ESCAPE '\\'" to arrayOf(like, like)
+    }
+
     /** Cursor for the list: _id, name, proxy, proxy_on. The window loads rows lazily. */
     fun query(filter: String): Cursor {
-        val cols = "_id, name, proxy, proxy_on"
-        return if (filter.isBlank()) {
-            readableDatabase.rawQuery("SELECT $cols FROM profiles ORDER BY _id", null)
-        } else {
-            val like = "%" + filter.trim().replace("%", "\\%").replace("_", "\\_") + "%"
-            readableDatabase.rawQuery(
-                "SELECT $cols FROM profiles WHERE name LIKE ? ESCAPE '\\' OR proxy LIKE ? ESCAPE '\\' ORDER BY _id",
-                arrayOf(like, like)
-            )
+        val (where, args) = matching(filter)
+        return readableDatabase.rawQuery("SELECT _id, name, proxy, proxy_on FROM profiles$where ORDER BY _id", args)
+    }
+
+    /** Ids of the profiles a search shows, in list order. */
+    fun ids(filter: String): List<Long> {
+        val (where, args) = matching(filter)
+        return readableDatabase.rawQuery("SELECT _id FROM profiles$where ORDER BY _id", args).use { c ->
+            ArrayList<Long>(c.count).apply { while (c.moveToNext()) add(c.getLong(0)) }
         }
     }
 
     fun count(): Long = readableDatabase.compileStatement("SELECT COUNT(*) FROM profiles").simpleQueryForLong()
+
+    /**
+     * The highest profile number handed out so far. New default names continue from
+     * here; counting the profiles instead would repeat a name after one was deleted.
+     */
+    fun lastId(): Long = readableDatabase.compileStatement("SELECT IFNULL(MAX(_id), 0) FROM profiles").simpleQueryForLong()
 
     fun profile(id: Long): Profile? =
         readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
@@ -206,7 +247,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         }
 
     fun insert(name: String, proxy: String, ua: String = "", home: String = "", proxyOn: Boolean = true): Long =
-        writableDatabase.insert("profiles", null, values(name, proxy, ua, home).apply { put("proxy_on", if (proxyOn) 1 else 0) })
+        // Throws when the row cannot be written (full disk), instead of quietly returning -1.
+        writableDatabase.insertOrThrow("profiles", null, values(name, proxy, ua, home).apply { put("proxy_on", if (proxyOn) 1 else 0) })
 
     fun setProxyOn(id: Long, on: Boolean) {
         writableDatabase.execSQL("UPDATE profiles SET proxy_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
@@ -244,6 +286,30 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.delete("bookmarks", "pid = ?", arg)
             db.delete("tabs", "pid = ?", arg)
             db.execSQL("INSERT OR IGNORE INTO trash(name) VALUES(?)", arrayOf(webName(id)))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Removes many profiles at once, all or none, and queues their WebView data for deletion. */
+    fun deleteMany(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val trash = db.compileStatement("INSERT OR IGNORE INTO trash(name) VALUES(?)")
+            // SQLite accepts a limited number of values per statement, so the ids go in pieces.
+            for (part in ids.chunked(500)) {
+                val marks = part.joinToString(",") { "?" }
+                val args = part.map { it as Any }.toTypedArray()
+                db.execSQL("DELETE FROM profiles WHERE _id IN ($marks)", args)
+                for (table in listOf("hosts", "jar", "bookmarks", "tabs")) db.execSQL("DELETE FROM $table WHERE pid IN ($marks)", args)
+                for (id in part) {
+                    trash.bindString(1, webName(id))
+                    trash.executeInsert()
+                }
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -314,6 +380,22 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
 
     fun untrash(name: String) {
         writableDatabase.delete("trash", "name = ?", arrayOf(name))
+    }
+
+    fun untrashMany(names: Collection<String>) {
+        if (names.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val st = db.compileStatement("DELETE FROM trash WHERE name = ?")
+            for (n in names) {
+                st.bindString(1, n)
+                st.executeUpdateDelete()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun hosts(pid: Long): List<String> =

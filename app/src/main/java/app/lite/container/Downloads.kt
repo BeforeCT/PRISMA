@@ -56,8 +56,11 @@ class DownloadTarget(val out: OutputStream, val commit: () -> Uri?, val drop: ()
  * Downloads live as long as the profile is open: the forwarder stops with it.
  */
 object Downloads {
-    /** Folder inside the device's shared storage where files are saved. */
+    /** Folder inside the device's shared storage where files are saved on Android 10 and later. */
     const val FOLDER = "Download/Prisma"
+
+    /** Where saved files are, as shown to the user. Android 8 and 9 use the app's own folder (see [publicTarget]). */
+    val where: String get() = if (Build.VERSION.SDK_INT >= 29) FOLDER else "Android/data/app.lite.container/files/Download"
     /** Name under which [Bridge] is visible to pages. */
     const val BRIDGE = "PrismaDl"
     private const val MAX_REDIRECTS = 10
@@ -87,7 +90,10 @@ object Downloads {
         changed()
     }
 
-    private fun finish(d: Download, state: Download.State, error: String = "") {
+    // A cancel from the screen and the end of the transfer can arrive together; only one of them may close the file.
+    private fun finish(d: Download, state: Download.State, error: String = "") = synchronized(d) { finishLocked(d, state, error) }
+
+    private fun finishLocked(d: Download, state: Download.State, error: String) {
         if (d.state != Download.State.Running) return
         val t = d.target
         d.target = null
@@ -231,6 +237,8 @@ object Downloads {
             finish(d, Download.State.Done)
         } catch (e: Exception) {
             finish(d, Download.State.Failed, e.message ?: "tidak bisa membaca data")
+        } catch (_: OutOfMemoryError) {
+            finish(d, Download.State.Failed, "berkas terlalu besar untuk memori perangkat")
         }
         return d
     }
@@ -307,6 +315,9 @@ object Downloads {
             } catch (e: Exception) {
                 pending.remove(token)
                 finish(d, Download.State.Failed, e.message ?: "tidak bisa menulis berkas")
+            } catch (_: OutOfMemoryError) {
+                pending.remove(token)
+                finish(d, Download.State.Failed, "berkas terlalu besar untuk memori perangkat")
             }
         }
 
@@ -387,7 +398,7 @@ object Downloads {
     /** One-line status for the downloads list. */
     fun status(d: Download): String = when (d.state) {
         Download.State.Running -> if (d.total > 0) "${size(d.done)} dari ${size(d.total)}" else if (d.done > 0) size(d.done) else "Menghubungkan…"
-        Download.State.Done -> "${size(d.done)}  ·  tersimpan di $FOLDER"
+        Download.State.Done -> "${size(d.done)}  ·  tersimpan di $where"
         Download.State.Failed -> "Gagal: ${d.error}"
         Download.State.Cancelled -> "Dibatalkan"
     }

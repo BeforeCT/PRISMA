@@ -76,9 +76,29 @@ class OldAndroidTest {
             assertEquals("https://x.com", back.profile(299)!!.home)
             assertEquals(500, CookieText.fromJson(back.jar(1)!!.first).size)
         }
+        // Deleting many at once, on this Android version's SQLite.
+        val extra = (1..1200).map { back().insert("Buang $it", "") }
+        back().setJar(extra[0], "[]", false)
+        back().addBookmark(extra[0], "b", "https://b.example/")
+        back().saveTabs(extra[0], listOf(SavedTab("https://t.example/", "t")), 0)
+        back().deleteMany(extra)
+        assertEquals(299L, back().count())
+        assertEquals(null, back().jar(extra[0]))
+        assertTrue(back().ownBookmarks(extra[0]).isEmpty() && back().tabs(extra[0]).first.isEmpty())
+        assertTrue(back().trash().containsAll(extra.map { webName(it) }))
+        assertEquals("numbering continues after the highest profile that still exists", 300L, back().lastId())
+        // Searching for the characters SQL treats specially finds them literally and never fails.
+        back().insert("100% _asli_ \\ 'kutip'", "")
+        for (q in listOf("%", "_", "\\", "'", "100% _asli_ \\ 'kutip'", "\\\\", "%%__")) back().query(q).use { it.count }
+        assertEquals(1, back().ids("100% _asli_ \\ 'k").size)
+        assertEquals(1, back().ids("\\").size)
+        // Where downloads are said to be: the shared folder only exists for apps from Android 10 on.
+        assertEquals(android.os.Build.VERSION.SDK_INT >= 29, Downloads.where == Downloads.FOLDER)
         assertEquals("unduhan.csv", Downloads.fileName("blob:x", null, "text/csv"))
         assertEquals("1,5 MB", Downloads.size(1572864))
     }
+
+    private fun back() = Db.get(ctx)
 
     @Test
     fun randomPressesOnEveryScreen() {
@@ -87,7 +107,8 @@ class OldAndroidTest {
         repeat(20) { db.addBookmark(if (it % 2 == 0) 0 else 1, "B$it", "https://b$it.example/") }
         repeat(12) { Downloads.items.add(Download(it, 1, "file$it.bin").apply { state = Download.State.values()[it % 4]; total = 1000; done = it * 40L }) }
         CookieSources.open = { _, _ -> Monkey.FakeCookies(300) }
-        // These three reach the Rust core, which this class does not load.
+        // These three reach the Rust core. It can be loaded into one test environment only, and that
+        // one is StressTest's; pressing them here would take it away from there.
         val skip = listOf("Tes proxy", "Simpan", "Buat profil")
         var presses = 0
         for (seed in 1L..3L) {

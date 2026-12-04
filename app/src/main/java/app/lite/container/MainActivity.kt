@@ -35,8 +35,13 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     /** Proxy switches flipped since the cursor was last loaded. */
     private val toggled = HashMap<Long, Boolean>()
+    /** True while rows are being ticked for deletion instead of opened. */
+    private var picking = false
+    private val picked = HashSet<Long>()
+    private lateinit var bar: View
+    private lateinit var pickBar: View
 
-    private class Row(val avatar: TextView, val name: TextView, val detail: TextView, val dot: View, val toggle: Toggle)
+    private class Row(val avatar: TextView, val name: TextView, val detail: TextView, val dot: View, val toggle: Toggle, val chevron: View, val check: ImageView)
 
     private inner class ProfileAdapter(ctx: Context) : CursorAdapter(ctx, null, 0) {
         override fun newView(ctx: Context, c: Cursor, parent: ViewGroup): View {
@@ -59,9 +64,16 @@ class MainActivity : Activity() {
                 })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(toggle)
-            card.addView(ImageView(ctx).apply { setImageDrawable(Icon(Glyph.Chevron, ctx.pal.label3, 2.2f)) },
-                LinearLayout.LayoutParams(ctx.dp(20), ctx.dp(20)).apply { marginStart = ctx.dp(4) })
-            frame.tag = Row(avatar, name, detail, dot, toggle)
+            val chevron = ImageView(ctx).apply { setImageDrawable(Icon(Glyph.Chevron, ctx.pal.label3, 2.2f)) }
+            card.addView(chevron, LinearLayout.LayoutParams(ctx.dp(20), ctx.dp(20)).apply { marginStart = ctx.dp(4) })
+            // The tick shown in place of the switch and the arrow while picking.
+            val check = ImageView(ctx).apply {
+                val pad = ctx.dp(4)
+                setPadding(pad, pad, pad, pad)
+                visibility = View.GONE
+            }
+            card.addView(check, LinearLayout.LayoutParams(ctx.dp(26), ctx.dp(26)).apply { marginStart = ctx.dp(4) })
+            frame.tag = Row(avatar, name, detail, dot, toggle, chevron, check)
             return frame
         }
 
@@ -82,7 +94,15 @@ class MainActivity : Activity() {
                 row.dot.background = rounded(if (has && on) p.green else if (has) p.orange else p.label3, ctx.dpf(4f))
             }
             status(on)
-            row.toggle.visibility = if (has) View.VISIBLE else View.GONE
+            row.chevron.visibility = if (picking) View.GONE else View.VISIBLE
+            row.check.visibility = if (picking) View.VISIBLE else View.GONE
+            if (picking) {
+                val ticked = id in picked
+                row.check.setImageDrawable(Icon(Glyph.Check, if (ticked) android.graphics.Color.WHITE else 0, 2.6f))
+                row.check.background = if (ticked) rounded(p.tint, ctx.dpf(13f)) else rounded(0, ctx.dpf(13f), p.label3, ctx.dp(2))
+                row.check.contentDescription = if (ticked) "Dipilih" else "Belum dipilih"
+            }
+            row.toggle.visibility = if (has && !picking) View.VISIBLE else View.GONE
             row.toggle.onChange = null
             row.toggle.set(on)
             row.toggle.onChange = { now ->
@@ -99,7 +119,11 @@ class MainActivity : Activity() {
         db = Db.get(this)
         adapter = ProfileAdapter(this)
         header = Header(this, "Profil")
+        header.actions.addView(iconButton(Glyph.Check, description = "Pilih banyak") { if (picking) stopPicking() else startPicking(null) })
         header.actions.addView(iconButton(Glyph.Plus, description = "Profil baru") { edit(null) })
+        // The password typed for an export is needed again when the file picker returns, even if
+        // Android closed this screen in between. Without it the backup would be written unencrypted.
+        pendingPassword = state?.getString(STATE_PASSWORD).orEmpty()
 
         val list = ListView(this).apply {
             adapter = this@MainActivity.adapter
@@ -109,8 +133,8 @@ class MainActivity : Activity() {
             clipToPadding = false
             isVerticalScrollBarEnabled = false
             setPadding(0, dp(6), 0, dp(104))
-            setOnItemClickListener { _, _, _, id -> open(id) }
-            setOnItemLongClickListener { _, _, _, id -> rowMenu(id); true }
+            setOnItemClickListener { _, _, _, id -> if (picking) togglePick(id) else open(id) }
+            setOnItemLongClickListener { _, _, _, id -> if (picking) togglePick(id) else rowMenu(id); true }
         }
         empty = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -123,12 +147,17 @@ class MainActivity : Activity() {
                 setLineSpacing(dpf(3f), 1f)
             })
         }
-        val bar = glassBar(
+        bar = glassBar(
             barItem(Glyph.Plus, "Baru") { edit(null) },
             barItem(Glyph.List, "Massal") { bulkAdd() },
             barItem(Glyph.Upload, "Ekspor") { exportBackup() },
             barItem(Glyph.Download, "Impor") { pickImport() },
         )
+        pickBar = glassBar(
+            barItem(Glyph.List, "Pilih semua") { pickAll() },
+            barItem(Glyph.Close, "Hapus", pal.red) { deletePicked() },
+            barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
+        ).apply { visibility = View.GONE }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // Takes the initial focus so the search field does not open the keyboard.
@@ -147,6 +176,7 @@ class MainActivity : Activity() {
             setBackgroundColor(pal.bg)
             addView(content, FrameLayout.LayoutParams(-1, -1))
             addView(bar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
+            addView(pickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
         })
         emptyTrash()
         CrashLog.take(this)?.let { report ->
@@ -169,16 +199,89 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString(STATE_PASSWORD, pendingPassword)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (picking) stopPicking() else super.onBackPressed()
+    }
+
     private fun reload() {
         toggled.clear()
         adapter.changeCursor(db.query(filter))
         val total = db.count()
+        header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"
         header.subtitleView.text = when {
+            picking -> "Ketuk profil untuk memilih. Pilih semua mengikuti pencarian."
             total == 0L -> "Tiap profil punya cookie dan proxy sendiri"
             filter.isBlank() -> "$total profil"
             else -> "${adapter.count} dari $total profil"
         }
         empty.visibility = if (total == 0L) View.VISIBLE else View.GONE
+    }
+
+    // ---- picking many profiles to delete -------------------------------------------------------
+
+    private fun startPicking(first: Long?) {
+        if (db.count() == 0L) {
+            toast("Belum ada profil")
+            return
+        }
+        picking = true
+        picked.clear()
+        first?.let { picked.add(it) }
+        showPicking()
+    }
+
+    private fun stopPicking() {
+        picking = false
+        picked.clear()
+        showPicking()
+    }
+
+    private fun showPicking() {
+        bar.visibility = if (picking) View.GONE else View.VISIBLE
+        pickBar.visibility = if (picking) View.VISIBLE else View.GONE
+        reload()
+    }
+
+    private fun togglePick(id: Long) {
+        if (!picked.remove(id)) picked.add(id)
+        header.titleView.text = "${picked.size} dipilih"
+        adapter.notifyDataSetChanged()
+    }
+
+    /** Ticks every profile the search currently shows; a second press unticks them. */
+    private fun pickAll() {
+        val shown = db.ids(filter)
+        if (shown.isNotEmpty() && picked.containsAll(shown)) picked.removeAll(shown.toSet()) else picked.addAll(shown)
+        header.titleView.text = "${picked.size} dipilih"
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun deletePicked() {
+        val ids = picked.toList()
+        if (ids.isEmpty()) {
+            toast("Belum ada profil yang dipilih")
+            return
+        }
+        val n = ids.size
+        confirm("Hapus $n profil?", "Cookie, tab, bookmark, dan data situs $n profil ini ikut terhapus dan tidak bisa dikembalikan.", "Hapus $n profil", destructive = true) {
+            try {
+                db.deleteMany(ids)
+            } catch (_: android.database.sqlite.SQLiteException) {
+                notice("Tidak bisa menghapus", "Penyimpanan perangkat bermasalah atau penuh. Tidak ada profil yang dihapus.")
+                return@confirm
+            }
+            ids.forEach { CookieStore.cancel(it) }
+            stopPicking()
+            emptyTrash()
+            toast("$n profil dihapus")
+        }
     }
 
     private var lastOpen = 0L
@@ -201,17 +304,34 @@ class MainActivity : Activity() {
         ui.post {
             try {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@post
-                for (n in names) {
-                    try {
-                        ProfileStore.getInstance().deleteProfile(n)
-                        db.untrash(n)
-                    } catch (_: IllegalStateException) {
-                    }
-                }
+                // A profile that was never opened has nothing stored in WebView. After a mass delete
+                // that is nearly all of them, and they are struck off the queue in one go.
+                val stored = ProfileStore.getInstance().allProfileNames.toSet()
+                db.untrashMany(names.filter { it !in stored })
+                deleteStored(names.filter { it in stored }, 0)
             } catch (_: RuntimeException) {
                 // No usable WebView right now; the queue is retried on the next start.
             }
         }
+    }
+
+    /** Deletes stored WebView profiles a few at a time, so thousands of them never hold up the screen. */
+    private fun deleteStored(names: List<String>, from: Int) {
+        if (isDestroyed) return
+        val end = minOf(from + TRASH_SLICE, names.size)
+        try {
+            for (i in from until end) {
+                try {
+                    ProfileStore.getInstance().deleteProfile(names[i])
+                    db.untrash(names[i])
+                } catch (_: IllegalStateException) {
+                    // In use in this process; it stays queued until the next start.
+                }
+            }
+        } catch (_: RuntimeException) {
+            return
+        }
+        if (end < names.size) ui.post { deleteStored(names, end) }
     }
 
     private fun rowMenu(id: Long) {
@@ -220,6 +340,7 @@ class MainActivity : Activity() {
             Choice("Buka") { open(id) },
             Choice("Edit") { edit(id) },
             Choice("Cookie") { startActivity(Intent(this, CookiesActivity::class.java).putExtra("id", id)) },
+            Choice("Pilih banyak") { startPicking(id) },
             Choice("Duplikat beserta cookie") {
                 // If the profile was closed a moment ago its cookie snapshot may still be on its way; copy it once it is whole.
                 CookieStore.whenIdle {
@@ -233,6 +354,7 @@ class MainActivity : Activity() {
             Choice("Hapus profil", destructive = true) {
                 confirm("Hapus ${p.name}?", "Cookie dan data situs profil ini ikut terhapus dan tidak bisa dikembalikan.", "Hapus", destructive = true) {
                     db.delete(id)
+                    CookieStore.cancel(id)
                     emptyTrash()
                     reload()
                 }
@@ -242,7 +364,7 @@ class MainActivity : Activity() {
 
     private fun edit(id: Long?) {
         val p = id?.let { db.profile(it) }
-        val name = field("Nama profil", p?.name ?: "Profil ${db.count() + 1}")
+        val name = field("Nama profil", p?.name ?: "Profil ${db.lastId() + 1}")
         val proxy = field("socks5://user:pass@host:port", p?.proxy ?: "")
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
@@ -261,7 +383,7 @@ class MainActivity : Activity() {
                 result.text = "Mengetes…"
                 val input = proxy.text.toString()
                 thread {
-                    val r = Core.check(input, 15000).split('\n', limit = 4)
+                    val r = Native.check(input, 15000).split('\n', limit = 4)
                     ui.post {
                         if (!sheet.dialog.isShowing) return@post
                         if (r[0] == "OK" && r.size == 4) {
@@ -281,18 +403,24 @@ class MainActivity : Activity() {
             .add(caption("User agent"), 0).add(ua, 0)
             .add(caption("Halaman awal"), 0).add(home, 0)
             .action("Simpan", keepOpen = true) {
-                val canon = Core.normalize(proxy.text.toString())
+                val canon = Native.normalize(proxy.text.toString())
                 if (canon.startsWith("ERR ") || canon.length > Db.MAX_PROXY) {
                     result.setTextColor(pal.red)
-                    result.text = "Proxy tidak valid: ${canon.removePrefix("ERR ").take(120)}"
+                    result.text = "Proxy tidak valid: ${canon.removePrefix("ERR ").take(160)}"
                     return@action
                 }
                 val n = name.text.toString().trim().ifEmpty { "Profil" }
                 val start = Bulk.home(home.text.toString())
-                val saved = if (p == null) db.insert(n, canon, ua.text.toString().trim(), start)
-                else p.id.also { db.update(it, n, canon, ua.text.toString().trim(), start) }
-                db.setProxyOn(saved, proxyOn.isOn)
-                db.setDesktop(saved, desktop.isOn)
+                try {
+                    val saved = if (p == null) db.insert(n, canon, ua.text.toString().trim(), start)
+                    else p.id.also { db.update(it, n, canon, ua.text.toString().trim(), start) }
+                    db.setProxyOn(saved, proxyOn.isOn)
+                    db.setDesktop(saved, desktop.isOn)
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    result.setTextColor(pal.red)
+                    result.text = "Tidak bisa menyimpan profil. Periksa sisa penyimpanan perangkat."
+                    return@action
+                }
                 sheet.dismiss()
                 reload()
             }
@@ -315,7 +443,7 @@ class MainActivity : Activity() {
             .add(note("Dibuka setiap profil pertama kali dibuka, misalnya x.com. Kosongkan untuk Google."))
             .add(error, 0)
             .action("Buat profil", keepOpen = true) {
-                val plan = Bulk.plan(prefix.text.toString(), count.text.toString(), lines.text.toString(), db.count()) { Core.normalize(it) }
+                val plan = Bulk.plan(prefix.text.toString(), count.text.toString(), lines.text.toString(), db.lastId()) { Native.normalize(it) }
                 if (plan.error != null) {
                     error.text = plan.error
                     return@action
@@ -354,17 +482,23 @@ class MainActivity : Activity() {
 
     private fun exportBackup() = askPassword("Ekspor cadangan", "Kosongkan untuk tanpa enkripsi", "Pilih lokasi simpan") { pw ->
         pendingPassword = pw
-        @Suppress("DEPRECATION")
-        startActivityForResult(
+        pick(
             Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "prisma-backup.lcb"),
             REQ_EXPORT
         )
     }
 
-    private fun pickImport() {
-        @Suppress("DEPRECATION")
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT)
+    private fun pickImport() = pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT)
+
+    /** Opens the system file picker; a device without one gets a message instead of a crash. */
+    private fun pick(intent: Intent, request: Int) {
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, request)
+        } catch (_: android.content.ActivityNotFoundException) {
+            notice("Tidak ada pemilih berkas", "Perangkat ini tidak punya aplikasi Files untuk memilih lokasi berkas, jadi ekspor dan impor tidak bisa dipakai.")
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -373,7 +507,16 @@ class MainActivity : Activity() {
         if (res != RESULT_OK || uri == null) return
         when (req) {
             REQ_EXPORT -> runJob("Mengekspor") { progress ->
-                val s = contentResolver.openOutputStream(uri, "wt")!!.use { Backup.export(this, it, pendingPassword, progress) }
+                val s = try {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { Backup.export(this, it, pendingPassword, progress) }
+                } catch (e: Exception) {
+                    // Half a backup looks like a backup. Remove it so it is never relied on.
+                    try {
+                        android.provider.DocumentsContract.deleteDocument(contentResolver, uri)
+                    } catch (_: Exception) {
+                    }
+                    throw e
+                }
                 "Ekspor selesai" to "${s.profiles} profil · ${s.cookies} cookie · ${s.files} berkas data situs (${mb(s.bytes)}).\n\n" +
                     if (s.cookies == 0 && s.files == 0) "Belum ada data sesi yang tersimpan. Buka dan tutup profil yang sudah login, lalu ekspor lagi."
                     else "Di perangkat baru pilih Impor, lalu “Pulihkan semuanya”."
@@ -482,5 +625,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11
+        private const val STATE_PASSWORD = "export-password"
+        /** Stored WebView profiles deleted per pass of the main thread. */
+        private const val TRASH_SLICE = 8
     }
 }
