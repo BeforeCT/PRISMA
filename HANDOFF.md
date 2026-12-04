@@ -172,9 +172,11 @@ Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama penge
 3. `sh build.sh`. Hasilnya di `dist/`: `app-arm64-v8a-release.apk` (untuk hampir semua ponsel), `app-armeabi-v7a-release.apk`, `app-x86_64-release.apk`, `app-universal-release.apk`.
 4. Periksa hasil: `aapt2 dump badging dist/app-arm64-v8a-release.apk` (versi dan label) dan `apksigner verify --print-certs` (sertifikat harus sama dengan di atas).
 5. Salin render ke `shots/`: `rm -rf shots && mkdir shots && cp app/build/shots/*.png shots/`.
-6. Unggah untuk pemilik: `curl -F "file=@dist/app-arm64-v8a-release.apk" https://upload.gofile.io/uploadfile`; tautan ada di `downloadPage` pada jawaban JSON. Kirim arm64 dan universal.
-7. Bersihkan: `rm -rf app/build .gradle build .kotlin local.properties`.
-8. Laporkan terpisah mana yang lulus di host dan mana yang belum dicoba di ponsel.
+6. Samakan repositori dengan folder kerja: salin berkas yang berubah ke klon git, `git diff` untuk memeriksa, commit, lalu `git push` ke `main` di https://github.com/BeforeCT/PRISMA. Folder kerja adalah sumber utama; repositori tidak boleh berisi perubahan yang tidak ada di folder kerja, dan sebaliknya. Pastikan `prisma.jks` dan `keystore.properties` tidak ikut (`git ls-files | grep -iE "jks|keystore"` harus kosong).
+7. Tunggu GitHub Actions untuk commit itu lulus.
+8. Terbitkan rilis di GitHub: tag `v<versi>` pada commit tadi, lampirkan keempat APK dari `dist/` dengan nama `Prisma-<versi>-arm64.apk`, `-universal.apk`, `-armv7.apk`, `-x86_64.apk`, dan `SHA256SUMS.txt`. Catatan rilis menyebut apa yang berubah dan apa yang belum diuji di ponsel.
+9. Bersihkan: `rm -rf app/build .gradle build .kotlin local.properties`.
+10. Laporkan terpisah mana yang lulus di host dan mana yang belum dicoba di ponsel.
 
 ### Alat di `tools/`
 
