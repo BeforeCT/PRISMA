@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.8.0 (`versionCode 14`), APK arm64 sekitar 1,65 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.9.0 (`versionCode 15`), APK arm64 sekitar 1,65 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -95,6 +95,18 @@ Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
 - Tema dasar di `values/` adalah `Theme.DeviceDefault.Light`; `DayNight` hanya ada sejak Android 10 dan dipakai lewat `values-v29/`.
 
 `gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
+
+## Perubahan 0.9.0
+
+Fitur: zona waktu ikut proxy, per profil, mati secara bawaan.
+
+- Skema basis data 6: kolom `tz_on` dan `tz` di `profiles` (`Db.onUpgrade` langkah `< 6`). Keduanya ikut cadangan (`tzOn`, `tz`).
+- Inti Rust meminta kolom `timezone` dari ip-api saat mengetes proxy. `BrowserActivity.findZone` memanggilnya saat profil dibuka. Kalau zona belum diketahui, halaman pertama ditahan sampai jawaban datang (paling lama 8 detik); kalau sudah diketahui, zona lama dipakai dan pengecekan berjalan di latar untuk pembukaan berikutnya.
+- `app/src/main/assets/tz.js` disuntikkan sebelum skrip halaman (`Web.tzScript`). Skrip ini mengganti `Date` (pembuat, pembaca, penyetel, `toString`, `toLocale*`, `parse`) dan `Intl.DateTimeFormat` supaya memakai zona tujuan, dan membuat fungsi penggantinya mengaku sebagai fungsi bawaan lewat `Function.prototype.toString`.
+- `Web.zone` hanya menerima nama zona berbentuk IANA, karena nama itu ditempel ke dalam skrip.
+- `tools/tz_shim_test.js` membandingkan skrip dengan proses Node yang jamnya benar-benar disetel ke zona tujuan: 13 zona, sekitar 297 ribu pemeriksaan. Selisih yang diketahui dan diterima: nama zona dalam kurung (`Standard`/`Summer`) pada tahun-tahun ketika sebuah zona mengganti offset standarnya (London 1968-71, Lord Howe 1981, Casablanca 1984), dan nama dalam kurung untuk tanggal sebelum 1970 atau setelah 2037, tempat V8 sendiri memakai tahun pengganti.
+- Yang tidak dicakup: web worker (skrip awal dokumen tidak berjalan di sana), bahasa (`navigator.language` dan header `Accept-Language`), dan sidik jari perangkat. Bahasa sengaja tidak diubah: WebView tidak memberi cara mengganti `Accept-Language` untuk semua permintaan, sehingga JavaScript dan header akan saling bertentangan.
+- Belum diuji di WebView nyata.
 
 ## Perubahan 0.8.0
 
@@ -203,6 +215,7 @@ Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama penge
 
 ### Alat di `tools/`
 
+- `tz_shim_test.js`: uji diferensial skrip zona waktu terhadap jam asli (sekitar dua menit). Dipanggil `test.sh` kalau `node` ada.
 - `rtc_guard_test.js`: menjalankan `Web.RTC_GUARD_JS` (diambil dari `Db.kt`) di Node terhadap halaman tiruan. Dipanggil `test.sh` kalau `node` ada.
 
 - `socks5_test_server.py PORT USER PASS`: server SOCKS5 dengan autentikasi, mencetak satu baris per koneksi. Dipakai untuk memastikan lalu lintas profil benar-benar lewat proxy.

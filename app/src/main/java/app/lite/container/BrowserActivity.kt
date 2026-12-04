@@ -69,6 +69,8 @@ class BrowserActivity : Activity() {
     private val web: WebView? get() = tabs.getOrNull(current)?.web
     private var store: CookieStore? = null
     private var ready = false
+    /** Time zone shown to pages of this profile; "" leaves the device's. Set before the first tab is made. */
+    private var zone = ""
     private var port = -1
     private var destroyed = false
     private val seenHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -125,7 +127,7 @@ class BrowserActivity : Activity() {
                 return
             }
             val cfg = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$port").build()
-            ProxyController.getInstance().setProxyOverride(cfg, direct) { startWeb() }
+            ProxyController.getInstance().setProxyOverride(cfg, direct) { findZone { startWeb() } }
         }
     }
 
@@ -266,6 +268,37 @@ class BrowserActivity : Activity() {
     }
 
     /** Runs once the proxy route is in place: prepares the profile and opens the first tab. */
+    /**
+     * Settles which time zone pages of this profile are shown, then runs [then] on the main thread.
+     * A zone already known is used at once and checked again in the background for the next time.
+     * An unknown one is asked for through the proxy first, so that even the first page sees it.
+     */
+    private fun findZone(then: () -> Unit) {
+        val proxy = profile.activeProxy
+        if (!profile.tzOn || proxy.isBlank()) {
+            then()
+            return
+        }
+        val known = Web.zone(profile.tz)
+        zone = known
+        if (known.isNotEmpty()) then()
+        val id = profile.id
+        kotlin.concurrent.thread {
+            val found = Web.zoneOf(Native.check(proxy, ZONE_TIMEOUT_MS))
+            if (found.isNotEmpty() && found != known) db.setTz(id, found)
+            frame.post {
+                if (destroyed) return@post
+                if (known.isEmpty()) {
+                    zone = found
+                    if (found.isEmpty()) toast("Zona waktu proxy tidak terbaca. Halaman memakai jam ponsel.")
+                    then()
+                } else if (found.isNotEmpty() && found != known) {
+                    toast("Lokasi proxy berubah ke $found. Berlaku saat profil dibuka lagi.")
+                }
+            }
+        }
+    }
+
     private fun startWeb() {
         if (destroyed || ready) return
         try {
@@ -329,6 +362,8 @@ class BrowserActivity : Activity() {
             WebViewCompat.addDocumentStartJavaScript(w, Downloads.HOOK_JS, setOf("*"))
             // WebRTC would show the device's real IP to the page, past the proxy.
             if (profile.activeProxy.isNotBlank()) WebViewCompat.addDocumentStartJavaScript(w, Web.RTC_GUARD_JS, setOf("*"))
+            // Pages see the clock of the place the proxy is in.
+            Web.tzScript(this, zone)?.let { WebViewCompat.addDocumentStartJavaScript(w, it, setOf("*")) }
         }
         w.setFindListener { activeMatch, count, done ->
             if (done && isCurrent(tab)) findCount.text = if (count == 0) "0" else "${activeMatch + 1}/$count"
@@ -351,6 +386,9 @@ class BrowserActivity : Activity() {
                 // On a WebView without document-start scripts this is the earliest point available.
                 if (profile.activeProxy.isNotBlank() && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     view.evaluateJavascript(Web.RTC_GUARD_JS, null)
+                }
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    Web.tzScript(this@BrowserActivity, zone)?.let { view.evaluateJavascript(it, null) }
                 }
                 tab.url = url
                 if (isCurrent(tab)) {
@@ -1062,6 +1100,8 @@ class BrowserActivity : Activity() {
 
     companion object {
         private const val REQ_FILE = 20
+        /** How long opening a profile waits for the proxy to say where it is. */
+        private const val ZONE_TIMEOUT_MS = 8000
         /** Most tabs one profile may have open. */
         private const val MAX_TABS = 100
         /** Most rows a bookmark or download sheet builds. */

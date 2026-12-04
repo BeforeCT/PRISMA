@@ -13,6 +13,8 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 3. Matikan proxy lewat menu, muat ulang. IP berubah ke IP asli. Nyalakan lagi.
 4. Dengan proxy menyala, buka `https://browserleaks.com/webrtc`. Halaman harus menyatakan WebRTC tidak tersedia dan tidak menampilkan IP asli perangkat. Kalau IP asli muncul, laporkan beserta versi WebView.
 5. Tahan sebuah tautan, pilih **Buka di tab baru**. Tab baru memuat halaman itu.
+6. Edit profil ber-proxy, nyalakan **Zona waktu ikut proxy**, simpan, buka profilnya, kunjungi `https://browserleaks.com/javascript` atau `https://whoer.net`. Zona waktu yang tampil harus zona negara proxy, dan jam lokal di halaman harus jam di sana. Catat berapa detik profil itu terbuka pertama kali.
+7. Di profil yang sama buka beberapa situs yang biasa dipakai (login, kalender, obrolan). Catat kalau ada halaman yang rusak atau jamnya aneh; matikan sakelarnya dan bandingkan.
 
 ## 2. Buat massal
 

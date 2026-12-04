@@ -16,6 +16,10 @@ class Profile(
     val proxyOn: Boolean = true,
     /** Ask sites for their desktop version. */
     val desktop: Boolean = false,
+    /** Show pages the clock of the place the proxy is in, not the device's. */
+    val tzOn: Boolean = false,
+    /** The proxy's time zone as last detected, for example "America/Sao_Paulo"; "" when not known yet. */
+    val tz: String = "",
 ) {
     /** The proxy this profile actually uses right now ("" = direct). */
     val activeProxy get() = if (proxyOn) proxy else ""
@@ -74,6 +78,43 @@ object Web {
      * test pages and most trackers use); it is not a guarantee against a page
      * built to get around it. Video calls do not work in such a profile.
      */
+    /**
+     * A time zone name safe to put into a script: an IANA name such as "America/Sao_Paulo"
+     * or "UTC". Anything else gives "".
+     */
+    fun zone(s: String?): String {
+        val z = s?.trim().orEmpty()
+        return if (z.length <= 64 && Regex("[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}").matches(z)) z else ""
+    }
+
+    /** The time zone in a reply of the proxy test ("OK\nms\ncanonical\njson"), or "". */
+    fun zoneOf(checkReply: String): String {
+        val r = checkReply.split('\n', limit = 4)
+        if (r.size < 4 || r[0] != "OK") return ""
+        return try {
+            zone(org.json.JSONObject(r[3]).optString("timezone"))
+        } catch (_: org.json.JSONException) {
+            ""
+        }
+    }
+
+    @Volatile private var tzSource: String? = null
+
+    /**
+     * The script that makes pages see the clock of [zone] (assets/tz.js applied to the zone
+     * name), or null when the zone name is not usable.
+     */
+    fun tzScript(ctx: android.content.Context, zone: String): String? {
+        val z = zone(zone)
+        if (z.isEmpty()) return null
+        val source = tzSource ?: try {
+            ctx.assets.open("tz.js").use { it.readBytes().toString(Charsets.UTF_8) }.trim().also { tzSource = it }
+        } catch (_: java.io.IOException) {
+            return null
+        }
+        return "$source(\"$z\");"
+    }
+
     const val RTC_GUARD_JS = "(function(){try{" +
         "var k=['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate','RTCRtpSender','RTCRtpReceiver'];" +
         "function scrub(w){try{for(var i=0;i<k.length;i++){try{Object.defineProperty(w,k[i],{value:undefined,writable:false,configurable:false})}catch(e){try{w[k[i]]=undefined}catch(f){}}}}catch(e){}}" +
@@ -172,7 +213,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         }
         const val DEFAULT_HOME = "https://www.google.com"
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 5
+        const val VERSION = 6
         private const val JAR_CHUNK = 200_000
         /**
          * Longest address kept as a bookmark or remembered tab. One row read back
@@ -196,7 +237,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         db.execSQL(
             "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
                 "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
-                "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0)"
+                "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
+                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
         db.execSQL("CREATE TABLE jar(pid INTEGER PRIMARY KEY, json TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0)")
@@ -210,6 +252,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         if (oldVersion < 3) db.execSQL(BOOKMARKS)
         if (oldVersion < 4) db.execSQL("ALTER TABLE profiles ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
         if (oldVersion < 5) db.execSQL(TABS)
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE profiles ADD COLUMN tz_on INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN tz TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     /** The WHERE clause and its arguments for a search of name and proxy; none for a blank search. */
@@ -242,8 +288,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
     fun lastId(): Long = readableDatabase.compileStatement("SELECT IFNULL(MAX(_id), 0) FROM profiles").simpleQueryForLong()
 
     fun profile(id: Long): Profile? =
-        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
-            if (it.moveToFirst()) Profile(it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0) else null
+        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
+            if (it.moveToFirst()) Profile(
+                it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0, it.getInt(7) != 0, it.getString(8)
+            ) else null
         }
 
     fun insert(name: String, proxy: String, ua: String = "", home: String = "", proxyOn: Boolean = true): Long =
@@ -252,6 +300,15 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
 
     fun setProxyOn(id: Long, on: Boolean) {
         writableDatabase.execSQL("UPDATE profiles SET proxy_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    fun setTzOn(id: Long, on: Boolean) {
+        writableDatabase.execSQL("UPDATE profiles SET tz_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    /** Remembers the time zone detected for the profile's proxy. */
+    fun setTz(id: Long, zone: String) {
+        writableDatabase.execSQL("UPDATE profiles SET tz = ? WHERE _id = ?", arrayOf<Any>(Web.zone(zone), id))
     }
 
     fun setDesktop(id: Long, on: Boolean) {

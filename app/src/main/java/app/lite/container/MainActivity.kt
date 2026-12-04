@@ -346,6 +346,8 @@ class MainActivity : Activity() {
                 CookieStore.whenIdle {
                     val copy = db.insert(p.name + " (salinan)", p.proxy, p.ua, p.home, p.proxyOn)
                     db.setDesktop(copy, p.desktop)
+                    db.setTzOn(copy, p.tzOn)
+                    db.setTz(copy, p.tz)
                     db.jar(id)?.let { j -> db.setJar(copy, j.first, true) }
                     db.ownBookmarks(id).forEach { db.addBookmark(copy, it.title, it.url) }
                     if (!isDestroyed) reload()
@@ -368,6 +370,9 @@ class MainActivity : Activity() {
         val proxy = field("socks5://user:pass@host:port", p?.proxy ?: "")
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
+        val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", p?.tzOn ?: false)
+        // The zone found by "Tes proxy" in this sheet, stored with the profile when it is saved.
+        var testedZone = ""
         val (desktopRow, desktop) = toggleRow("Mode desktop", p?.desktop ?: false)
         val home = field(Db.DEFAULT_HOME, p?.home ?: "")
         val result = text("", Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(8), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
@@ -390,14 +395,19 @@ class MainActivity : Activity() {
                             if (r[2].isNotEmpty()) proxy.setText(r[2])
                             val o = try { JSONObject(r[3]) } catch (_: Exception) { JSONObject() }
                             result.setTextColor(pal.green)
+                            testedZone = Web.zone(o.optString("timezone"))
                             result.text = "Berhasil dalam ${r[1]} ms · IP ${o.optString("query", "?")}\n" +
-                                listOf(o.optString("city"), o.optString("country"), o.optString("isp")).filter { it.isNotEmpty() }.joinToString(" · ")
+                                listOf(o.optString("city"), o.optString("country"), o.optString("isp"), testedZone).filter { it.isNotEmpty() }.joinToString(" · ")
                         } else {
                             result.setTextColor(pal.red)
                             result.text = "Gagal: ${r.getOrElse(1) { "?" }}"
                         }
                     }
                 }
+            })
+            .add(tzRow)
+            .add(text("Situs melihat jam di lokasi proxy, bukan jam ponsel. Zonanya dibaca dari proxy saat profil dibuka. Tidak berlaku kalau proxy dimatikan.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
             })
             .add(caption("Tampilan situs"), 0).add(desktopRow, 0)
             .add(caption("User agent"), 0).add(ua, 0)
@@ -416,6 +426,9 @@ class MainActivity : Activity() {
                     else p.id.also { db.update(it, n, canon, ua.text.toString().trim(), start) }
                     db.setProxyOn(saved, proxyOn.isOn)
                     db.setDesktop(saved, desktop.isOn)
+                    db.setTzOn(saved, tzOn.isOn)
+                    // A changed proxy may be somewhere else; its zone is read again when the profile opens.
+                    if (testedZone.isNotEmpty()) db.setTz(saved, testedZone) else if (p != null && p.proxy != canon) db.setTz(saved, "")
                 } catch (_: android.database.sqlite.SQLiteException) {
                     result.setTextColor(pal.red)
                     result.text = "Tidak bisa menyimpan profil. Periksa sisa penyimpanan perangkat."
@@ -432,6 +445,7 @@ class MainActivity : Activity() {
         val count = field("Sama dengan jumlah proxy").apply { inputType = InputType.TYPE_CLASS_NUMBER }
         val lines = field("Satu proxy per baris\nKosongkan untuk profil tanpa proxy", "", multiline = true).apply { minLines = 4 }
         val home = field(Db.DEFAULT_HOME.removePrefix("https://"))
+        val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", false)
         val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
         fun note(s: String) = text(s, Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
         val sheet = Sheet(this, "Buat massal")
@@ -439,6 +453,8 @@ class MainActivity : Activity() {
             .add(caption("Jumlah profil"), 0).add(count, 0)
             .add(caption("Daftar proxy"), 0).add(lines, 0)
             .add(note("Tanpa proxy: kosongkan daftar dan isi jumlah. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran."))
+            .add(tzRow)
+            .add(note("Situs melihat jam di lokasi proxy, bukan jam ponsel."))
             .add(caption("Halaman awal"), 0).add(home, 0)
             .add(note("Dibuka setiap profil pertama kali dibuka, misalnya x.com. Kosongkan untuk Google."))
             .add(error, 0)
@@ -452,7 +468,10 @@ class MainActivity : Activity() {
                 val sql = db.writableDatabase
                 sql.beginTransaction()
                 try {
-                    for ((name, proxy) in plan.profiles) db.insert(name, proxy, home = start)
+                    for ((name, proxy) in plan.profiles) {
+                        val made = db.insert(name, proxy, home = start)
+                        if (tzOn.isOn && proxy.isNotEmpty()) db.setTzOn(made, true)
+                    }
                     sql.setTransactionSuccessful()
                 } catch (e: android.database.sqlite.SQLiteException) {
                     // Nothing is kept from a failed batch; the usual cause is a full disk.

@@ -288,7 +288,7 @@ object Backup {
                 db.ownBookmarks(pid).forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
             }
             w.write("{\"format\":\"$FORMAT\",\"version\":2,\"exported\":${System.currentTimeMillis()},\"bookmarks\":${marks(0)},\"profiles\":[")
-            db.readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop FROM profiles ORDER BY _id", null).use { c ->
+            db.readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz FROM profiles ORDER BY _id", null).use { c ->
                 while (c.moveToNext()) {
                     val jar = JSONArray(db.jar(c.getLong(0))?.first ?: "[]")
                     val o = JSONObject()
@@ -298,6 +298,8 @@ object Backup {
                     o.put("home", c.getString(4))
                     o.put("proxyOn", c.getInt(5) != 0)
                     o.put("desktop", c.getInt(6) != 0)
+                    o.put("tzOn", c.getInt(7) != 0)
+                    o.put("tz", c.getString(8))
                     o.put("bookmarks", marks(c.getLong(0)))
                     o.put("cookies", jar)
                     if (profiles > 0) w.write(",")
@@ -382,6 +384,8 @@ object Backup {
                         val o = readValue(r) as? JSONObject ?: continue
                         val id = db.insert(o.optString("name", "Profil"), o.optString("proxy"), o.optString("ua"), o.optString("home"), o.optBoolean("proxyOn", true))
                         if (o.optBoolean("desktop")) db.setDesktop(id, true)
+                        if (o.optBoolean("tzOn")) db.setTzOn(id, true)
+                        Web.zone(o.optString("tz")).takeIf { it.isNotEmpty() }?.let { db.setTz(id, it) }
                         val cookies = o.optJSONArray("cookies")
                         if (cookies != null && cookies.length() > 0) {
                             db.setJar(id, cookies.toString(), true)

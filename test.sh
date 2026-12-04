@@ -9,6 +9,8 @@ rust_log="${TMPDIR:-/tmp}/prismacore-test.log"
 grep -E "^test |test result|panicked|assertion|left:|right:" "$rust_log" || true
 # The script that removes WebRTC from proxied pages, if Node is here to run it.
 if command -v node >/dev/null 2>&1; then node tools/rtc_guard_test.js || status=1; fi
+# The script that shows pages the proxy's time zone, against real clocks in those zones (about two minutes).
+if command -v node >/dev/null 2>&1; then node tools/tz_shim_test.js || status=1; fi
 # The same core as a library for this machine, so the stress tests can drive it through JNI.
 (cd core && cargo build --release 2>&1 | tail -1)
 export PRISMACORE_HOST_DIR="${CARGO_TARGET_DIR:-$PWD/core/target}/release"

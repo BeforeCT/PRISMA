@@ -724,4 +724,53 @@ class BackupTest {
         assertEquals(listOf("a|1", "b|x=y", "c|"), header.map { "${it.name}|${it.value}" })
         assertTrue(header.all { it.domain == "shop.example" && it.hostOnly })
     }
+
+    @Test
+    fun timeZoneSettingSurvivesBackupAndOldDatabasesGainIt() {
+        wipe()
+        var db = Db.get(ctx)
+        val a = db.insert("Brasil", "socks5://u:p@br.example:1080")
+        db.setTzOn(a, true)
+        db.setTz(a, "America/Sao_Paulo")
+        val b = db.insert("Biasa", "")
+        assertEquals(false, db.profile(b)!!.tzOn)
+        assertEquals("", db.profile(b)!!.tz)
+        val bytes = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        wipe()
+        db = Db.get(ctx)
+        assertEquals(2, import(bytes, ""))
+        val restored = db.ids("").map { db.profile(it)!! }
+        assertEquals(listOf(true, false), restored.map { it.tzOn })
+        assertEquals(listOf("America/Sao_Paulo", ""), restored.map { it.tz })
+
+        // A zone name goes into a script, so only real-looking names are kept.
+        for (ok in listOf("UTC", "Asia/Jakarta", "America/Argentina/Buenos_Aires", "Etc/GMT+7", "America/Port-au-Prince")) assertEquals(ok, Web.zone(ok))
+        for (bad in listOf("", " ", "\");alert(1);//", "Asia/Jakarta\"", "a/b/c/d", "Asia/Ja karta", "Asia/\n", "x".repeat(65), "/Asia", "Asia/", "<script>")) assertEquals(bad, "", Web.zone(bad))
+        db.setTz(db.ids("")[0], "\");alert(1);//")
+        assertEquals("", db.profile(db.ids("")[0])!!.tz)
+        assertEquals("Europe/Berlin", Web.zoneOf("OK\n120\nsocks5://h:1\n{\"status\":\"success\",\"timezone\":\"Europe/Berlin\"}"))
+        for (reply in listOf("ERR\ntimed out", "OK\n1\n\nnot json", "OK\n1\n\n{\"timezone\":\"\\\");x\"}", "OK\n1\n\n{}", "")) assertEquals(reply, "", Web.zoneOf(reply))
+
+        // The script shipped in the APK is found and gets the zone as its only argument.
+        val script = Web.tzScript(ctx, "America/Sao_Paulo")!!
+        assertTrue(script.startsWith("(function (TZ) {") && script.endsWith("})(\"America/Sao_Paulo\");"))
+        assertEquals(null, Web.tzScript(ctx, "\");alert(1);//"))
+        assertEquals(null, Web.tzScript(ctx, ""))
+
+        // A database made by 0.8.0 (schema 5) gains the two columns and keeps its rows.
+        val old = android.database.sqlite.SQLiteDatabase.create(null)
+        old.execSQL(
+            "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', " +
+                "home TEXT NOT NULL DEFAULT '', last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0)"
+        )
+        old.execSQL("INSERT INTO profiles(name, proxy) VALUES('Lama', 'http://h:1')")
+        db.onUpgrade(old, 5, Db.VERSION)
+        old.rawQuery("SELECT name, tz_on, tz FROM profiles", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("Lama", it.getString(0))
+            assertEquals(0, it.getInt(1))
+            assertEquals("", it.getString(2))
+        }
+        old.close()
+    }
 }

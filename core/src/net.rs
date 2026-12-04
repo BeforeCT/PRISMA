@@ -390,7 +390,7 @@ pub async fn serve(listener: TcpListener, up: Option<Upstream>) {
 pub async fn probe(up: Option<&Upstream>, timeout: Duration) -> io::Result<String> {
     let fut = async {
         let mut s = open(up, "ip-api.com", 80).await?;
-        s.write_all(b"GET /json/?fields=status,query,country,countryCode,city,isp HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: curl/8\r\nAccept: */*\r\nConnection: close\r\n\r\n").await?;
+        s.write_all(b"GET /json/?fields=status,query,country,countryCode,city,isp,timezone HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: curl/8\r\nAccept: */*\r\nConnection: close\r\n\r\n").await?;
         let mut body = Vec::new();
         let mut tmp = [0u8; 2048];
         while body.len() < 16 * 1024 {
