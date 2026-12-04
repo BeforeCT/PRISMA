@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.9.0 (`versionCode 15`), APK arm64 sekitar 1,65 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.10.0 (`versionCode 16`), APK arm64 sekitar 1,66 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -95,6 +95,18 @@ Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
 - Tema dasar di `values/` adalah `Theme.DeviceDefault.Light`; `DayNight` hanya ada sejak Android 10 dan dipakai lewat `values-v29/`.
 
 `gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
+
+## Perubahan 0.10.0
+
+Satu skrip halaman, `app/src/main/assets/guard.js`, menggantikan `Web.RTC_GUARD_JS` dan `assets/tz.js`. `Web.guardScript(ctx, seed, rtc, zone, fp)` menempelkan pengaturannya dan `BrowserActivity.guard()` menyuntikkannya sebelum skrip halaman.
+
+- **Celah bingkai (ditemukan di ponsel pemilik pada 0.9.0):** lewat `iframe.contentWindow` dari bingkai kosong, halaman masih melihat zona waktu ponsel, karena WebView tidak menjalankan skrip awal dokumen di bingkai `about:blank` buatan halaman. Bukti: `sources/prisma-090-celah-iframe-ponsel.png`. Sekarang skrip memasang dirinya ke setiap bingkai se-asal: saat `contentWindow`/`contentDocument` dibaca, saat simpul disisipkan (`appendChild`, `insertBefore`, `append`, `innerHTML`, `insertAdjacentHTML`, `document.write`, dan sejenisnya), dan lewat `MutationObserver` untuk bingkai dari markup halaman. Di dalam bingkai, skrip dijalankan dengan `eval` milik bingkai itu supaya objeknya berasal dari bingkai itu sendiri; kalau halaman melarang `eval` (CSP), hasil yang sama dibangun dari jendela induk.
+- Skrip mengenali jendela yang sudah digarap lewat kunci rahasia per profil (`Function.prototype.toString.call(kunci)`), jadi tidak ada penanda yang bisa dicari halaman.
+- **Sidik jari acak:** skema basis data 7, kolom `fp_on` dan `fp_seed`. Setiap profil mendapat angka acak 64-bit saat dibuat (profil lama saat migrasi). Skrip hanya menerima turunan SHA-256 dari angka itu. Derau: bit terendah beberapa piksel pada `toDataURL`, `toBlob`, `getImageData`, dan `readPixels` WebGL, hanya di tempat yang berdetail (piksel berbeda dari tetangganya), sehingga canvas kosong dan bidang warna rata tetap persis seperti digambar; sampel audio pada `getChannelData`, `copyFromChannel`, dan `getFloatFrequencyData` dikalikan faktor yang sangat dekat dengan 1. Derau diterapkan dua kali sama hasilnya dengan sekali.
+- `fpOn` dan `fpSeed` ikut cadangan, jadi sidik jari profil tetap sama setelah pindah ponsel. Duplikat profil mendapat angka baru.
+- Sengaja tidak diubah: `hardwareConcurrency`, `deviceMemory`, string GPU, ukuran layar, font. Web worker melihat nilai asli, sehingga mengubahnya di halaman saja justru menjadi tanda penyamaran.
+- Uji: `tools/guard_test.js` menjalankan skrip di konteks V8 terpisah (tiap "jendela" punya `Date`, `Function`, dan `eval` sendiri) dengan DOM, canvas, dan audio tiruan, termasuk bingkai yang melarang `eval`. `tools/tz_shim_test.js` tetap menguji aritmetika jam.
+- Belum diuji di WebView nyata: derau sidik jari, dan penutupan celah bingkai.
 
 ## Perubahan 0.9.0
 
@@ -216,7 +228,8 @@ Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama penge
 ### Alat di `tools/`
 
 - `tz_shim_test.js`: uji diferensial skrip zona waktu terhadap jam asli (sekitar dua menit). Dipanggil `test.sh` kalau `node` ada.
-- `rtc_guard_test.js`: menjalankan `Web.RTC_GUARD_JS` (diambil dari `Db.kt`) di Node terhadap halaman tiruan. Dipanggil `test.sh` kalau `node` ada.
+- `guard_test.js`: uji skrip halaman (WebRTC, bingkai, derau sidik jari) di konteks V8 terpisah. Dipanggil `test.sh` kalau `node` ada. Menggantikan `rtc_guard_test.js`.
+- `rtc_guard_test.js` (sudah dihapus di 0.10.0): menjalankan `Web.RTC_GUARD_JS` (diambil dari `Db.kt`) di Node terhadap halaman tiruan. Dipanggil `test.sh` kalau `node` ada.
 
 - `socks5_test_server.py PORT USER PASS`: server SOCKS5 dengan autentikasi, mencetak satu baris per koneksi. Dipakai untuk memastikan lalu lintas profil benar-benar lewat proxy.
 - `emulator_seed.py FILE.sql`: membuat SQL berisi 1000 profil untuk uji kelancaran daftar.

@@ -288,7 +288,7 @@ object Backup {
                 db.ownBookmarks(pid).forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
             }
             w.write("{\"format\":\"$FORMAT\",\"version\":2,\"exported\":${System.currentTimeMillis()},\"bookmarks\":${marks(0)},\"profiles\":[")
-            db.readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz FROM profiles ORDER BY _id", null).use { c ->
+            db.readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed FROM profiles ORDER BY _id", null).use { c ->
                 while (c.moveToNext()) {
                     val jar = JSONArray(db.jar(c.getLong(0))?.first ?: "[]")
                     val o = JSONObject()
@@ -300,6 +300,8 @@ object Backup {
                     o.put("desktop", c.getInt(6) != 0)
                     o.put("tzOn", c.getInt(7) != 0)
                     o.put("tz", c.getString(8))
+                    o.put("fpOn", c.getInt(9) != 0)
+                    o.put("fpSeed", c.getLong(10).toString())
                     o.put("bookmarks", marks(c.getLong(0)))
                     o.put("cookies", jar)
                     if (profiles > 0) w.write(",")
@@ -386,6 +388,9 @@ object Backup {
                         if (o.optBoolean("desktop")) db.setDesktop(id, true)
                         if (o.optBoolean("tzOn")) db.setTzOn(id, true)
                         Web.zone(o.optString("tz")).takeIf { it.isNotEmpty() }?.let { db.setTz(id, it) }
+                        if (o.optBoolean("fpOn")) db.setFpOn(id, true)
+                        // The same fingerprint as on the device the backup came from.
+                        o.optString("fpSeed").toLongOrNull()?.takeIf { it != 0L }?.let { db.setFpSeed(id, it) }
                         val cookies = o.optJSONArray("cookies")
                         if (cookies != null && cookies.length() > 0) {
                             db.setJar(id, cookies.toString(), true)

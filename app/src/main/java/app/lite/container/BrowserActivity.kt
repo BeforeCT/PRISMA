@@ -299,6 +299,9 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** The script every page of this profile starts with, or null when the profile needs none. */
+    private fun guard(): String? = Web.guardScript(this, profile.fpSeed, profile.activeProxy.isNotBlank(), zone, profile.fpOn)
+
     private fun startWeb() {
         if (destroyed || ready) return
         try {
@@ -360,10 +363,8 @@ class BrowserActivity : Activity() {
         w.addJavascriptInterface(Downloads.Bridge(this), Downloads.BRIDGE)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(w, Downloads.HOOK_JS, setOf("*"))
-            // WebRTC would show the device's real IP to the page, past the proxy.
-            if (profile.activeProxy.isNotBlank()) WebViewCompat.addDocumentStartJavaScript(w, Web.RTC_GUARD_JS, setOf("*"))
-            // Pages see the clock of the place the proxy is in.
-            Web.tzScript(this, zone)?.let { WebViewCompat.addDocumentStartJavaScript(w, it, setOf("*")) }
+            // No WebRTC behind a proxy, the proxy's clock, and the profile's own fingerprint.
+            guard()?.let { WebViewCompat.addDocumentStartJavaScript(w, it, setOf("*")) }
         }
         w.setFindListener { activeMatch, count, done ->
             if (done && isCurrent(tab)) findCount.text = if (count == 0) "0" else "${activeMatch + 1}/$count"
@@ -384,11 +385,8 @@ class BrowserActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 // On a WebView without document-start scripts this is the earliest point available.
-                if (profile.activeProxy.isNotBlank() && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    view.evaluateJavascript(Web.RTC_GUARD_JS, null)
-                }
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    Web.tzScript(this@BrowserActivity, zone)?.let { view.evaluateJavascript(it, null) }
+                    guard()?.let { view.evaluateJavascript(it, null) }
                 }
                 tab.url = url
                 if (isCurrent(tab)) {

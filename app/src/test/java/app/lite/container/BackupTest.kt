@@ -752,10 +752,38 @@ class BackupTest {
         for (reply in listOf("ERR\ntimed out", "OK\n1\n\nnot json", "OK\n1\n\n{\"timezone\":\"\\\");x\"}", "OK\n1\n\n{}", "")) assertEquals(reply, "", Web.zoneOf(reply))
 
         // The script shipped in the APK is found and gets the zone as its only argument.
-        val script = Web.tzScript(ctx, "America/Sao_Paulo")!!
-        assertTrue(script.startsWith("(function (TZ) {") && script.endsWith("})(\"America/Sao_Paulo\");"))
-        assertEquals(null, Web.tzScript(ctx, "\");alert(1);//"))
-        assertEquals(null, Web.tzScript(ctx, ""))
+        fun settings(script: String) = org.json.JSONObject(script.substring(script.lastIndexOf("})(") + 3, script.length - 2))
+        val script = Web.guardScript(ctx, 7L, false, "America/Sao_Paulo", false)!!
+        assertTrue(script.startsWith("(function prismaGuard(CFG) {") && script.endsWith(");"))
+        assertEquals("America/Sao_Paulo", settings(script).getString("tz"))
+        assertEquals(null, Web.guardScript(ctx, 7L, false, "\");alert(1);//", false))
+        assertEquals(null, Web.guardScript(ctx, 7L, false, "", false))
+        // A zone that is not a zone name never reaches the script, even when something else switches the script on.
+        assertEquals("", settings(Web.guardScript(ctx, 7L, true, "\");alert(1);//", true)!!).getString("tz"))
+
+        // Fingerprint: every profile has a number of its own, a copy of the database row keeps it through a
+        // backup, and the script is told a value derived from it, never the number itself.
+        wipe()
+        db = Db.get(ctx)
+        val one = db.insert("Satu", "")
+        val two = db.insert("Dua", "")
+        db.setFpOn(one, true)
+        val seedOne = db.profile(one)!!.fpSeed
+        assertTrue(seedOne != 0L && seedOne != db.profile(two)!!.fpSeed)
+        assertEquals(listOf(true, false), listOf(db.profile(one)!!.fpOn, db.profile(two)!!.fpOn))
+        val fp = settings(Web.guardScript(ctx, seedOne, false, "", true)!!)
+        assertTrue(fp.getBoolean("fp") && !fp.getBoolean("rtc"))
+        assertFalse(fp.toString().contains(seedOne.toString()))
+        assertEquals(fp.getString("seed"), settings(Web.guardScript(ctx, seedOne, true, "UTC", true)!!).getString("seed"))
+        assertTrue(fp.getString("seed") != settings(Web.guardScript(ctx, db.profile(two)!!.fpSeed, false, "", true)!!).getString("seed"))
+        assertTrue(fp.getString("key") != fp.getString("seed") && fp.getString("key").length == 16)
+        val kept = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        wipe()
+        db = Db.get(ctx)
+        assertEquals(2, import(kept, ""))
+        val back = db.ids("").map { db.profile(it)!! }
+        assertEquals(listOf(true, false), back.map { it.fpOn })
+        assertEquals("the fingerprint must survive moving to another phone", seedOne, back[0].fpSeed)
 
         // A database made by 0.8.0 (schema 5) gains the two columns and keeps its rows.
         val old = android.database.sqlite.SQLiteDatabase.create(null)
@@ -764,12 +792,17 @@ class BackupTest {
                 "home TEXT NOT NULL DEFAULT '', last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0)"
         )
         old.execSQL("INSERT INTO profiles(name, proxy) VALUES('Lama', 'http://h:1')")
+        old.execSQL("INSERT INTO profiles(name, proxy) VALUES('Lama 2', '')")
         db.onUpgrade(old, 5, Db.VERSION)
-        old.rawQuery("SELECT name, tz_on, tz FROM profiles", null).use {
+        old.rawQuery("SELECT name, tz_on, tz, fp_on, fp_seed FROM profiles ORDER BY _id", null).use {
             assertTrue(it.moveToFirst())
             assertEquals("Lama", it.getString(0))
             assertEquals(0, it.getInt(1))
             assertEquals("", it.getString(2))
+            assertEquals(0, it.getInt(3))
+            val first = it.getLong(4)
+            assertTrue(it.moveToNext())
+            assertTrue("old profiles each get a fingerprint number", first != 0L && it.getLong(4) != 0L && first != it.getLong(4))
         }
         old.close()
     }

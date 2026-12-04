@@ -402,9 +402,12 @@ class StressTest {
             "intent://x#Intent;scheme=http;end", "data:text/html,<script>1</script>", "blob:https://x.com/1", "ftp://x.com/", " https://x.com",
             "about:config", "chrome://version", "view-source:https://x.com", "httpx://x.com", "x.com",
         )) assertFalse(bad, Web.loadable(bad))
-        // The script that removes WebRTC is one expression that guards itself.
-        assertTrue(Web.RTC_GUARD_JS.startsWith("(function(){try{") && Web.RTC_GUARD_JS.endsWith("}catch(e){}})()"))
-        assertTrue(Web.RTC_GUARD_JS.contains("'RTCPeerConnection'") && Web.RTC_GUARD_JS.contains("'webkitRTCPeerConnection'"))
+        // A profile behind a proxy gets the page script with WebRTC removal on; a plain one gets no script.
+        val script = Web.guardScript(ctx, 42L, true, "", false)!!
+        assertTrue(script.startsWith("(function prismaGuard(CFG) {") && script.endsWith(");"))
+        assertTrue(script.contains("'RTCPeerConnection'") && script.contains("'webkitRTCPeerConnection'"))
+        assertTrue(org.json.JSONObject(script.substring(script.lastIndexOf("})(") + 3, script.length - 2)).getBoolean("rtc"))
+        assertEquals(null, Web.guardScript(ctx, 42L, false, "", false))
     }
 
     // ---- the Rust core through JNI ----------------------------------------------------------------

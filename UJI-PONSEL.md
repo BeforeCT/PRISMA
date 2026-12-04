@@ -15,6 +15,9 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 5. Tahan sebuah tautan, pilih **Buka di tab baru**. Tab baru memuat halaman itu.
 6. Edit profil ber-proxy, nyalakan **Zona waktu ikut proxy**, simpan, buka profilnya, kunjungi `https://browserleaks.com/javascript` atau `https://whoer.net`. Zona waktu yang tampil harus zona negara proxy, dan jam lokal di halaman harus jam di sana. Catat berapa detik profil itu terbuka pertama kali.
 7. Di profil yang sama buka beberapa situs yang biasa dipakai (login, kalender, obrolan). Catat kalau ada halaman yang rusak atau jamnya aneh; matikan sakelarnya dan bandingkan.
+8. Masih di `https://browserleaks.com/javascript`, ketuk tombol **iframe.contentWindow** di bagian atas. System Time harus tetap zona proxy. Di 0.9.0 langkah ini menampilkan `GMT+0700`.
+9. Buat dua profil dengan **Sidik jari acak** menyala dan satu profil dengan sakelar mati. Di ketiganya buka `https://browserleaks.com/canvas` dan catat nilai "Signature" (hash). Yang diharapkan: ketiga nilai berbeda; menutup lalu membuka lagi profil yang sama memberi nilai yang sama. Ulangi di `https://browserleaks.com/webgl` (bagian hash gambar) dan `https://audiofingerprint.openwpm.com`.
+10. Di profil dengan sidik jari acak, buka situs yang memakai canvas sungguhan (peta, editor gambar, gim ringan, pemindai QR). Catat kalau ada yang tampil rusak atau lambat.
 
 ## 2. Buat massal
 

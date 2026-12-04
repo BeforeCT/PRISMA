@@ -1,4 +1,4 @@
-// Checks the time-zone script (app/src/main/assets/tz.js) against real clocks.
+// Checks the clock part of the page script (app/src/main/assets/guard.js) against real clocks.
 // Run from the project folder: node tools/tz_shim_test.js
 //
 // For each target zone, one Node process runs with its clock set to another
@@ -11,11 +11,11 @@
 const { execFileSync } = require('child_process');
 const path = require('path');
 
-const SHIM = path.join(__dirname, '..', 'app/src/main/assets/tz.js');
+const SHIM = path.join(__dirname, '..', 'app/src/main/assets/guard.js');
 
 if (process.argv[2] === 'child') {
   const zone = process.argv[3];
-  if (zone) (0, eval)(require('fs').readFileSync(SHIM, 'utf8'))(zone); // eslint-disable-line no-eval
+  if (zone) (0, eval)(require('fs').readFileSync(SHIM, 'utf8'))({ key: 'test', tz: zone }); // eslint-disable-line no-eval
   const out = [];
   const say = (label, f) => { let v; try { v = f(); } catch (e) { v = 'throws ' + e.constructor.name; } out.push(label + ' => ' + (typeof v === 'number' && v !== v ? 'NaN' : JSON.stringify(v))); };
   const describe = (d) => [d.getTime(), d.getFullYear(), d.getMonth(), d.getDate(), d.getDay(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds(),

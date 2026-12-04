@@ -20,6 +20,10 @@ class Profile(
     val tzOn: Boolean = false,
     /** The proxy's time zone as last detected, for example "America/Sao_Paulo"; "" when not known yet. */
     val tz: String = "",
+    /** Give pages a fingerprint (canvas, WebGL, audio read-outs) of this profile's own. */
+    val fpOn: Boolean = false,
+    /** Random number, made with the profile, from which its fingerprint noise is derived. */
+    val fpSeed: Long = 0,
 ) {
     /** The proxy this profile actually uses right now ("" = direct). */
     val activeProxy get() = if (proxyOn) proxy else ""
@@ -71,14 +75,6 @@ object Web {
         url.startsWith("http://", true) || url.startsWith("https://", true) || url.equals("about:blank", true)
 
     /**
-     * Runs in every frame of a profile that uses a proxy, before the page's own
-     * scripts. WebRTC sends UDP straight from the device and ignores the HTTP
-     * proxy, so a page could read the device's real IP address with it. This
-     * removes WebRTC from the page. It closes the usual route (the one IP-leak
-     * test pages and most trackers use); it is not a guarantee against a page
-     * built to get around it. Video calls do not work in such a profile.
-     */
-    /**
      * A time zone name safe to put into a script: an IANA name such as "America/Sao_Paulo"
      * or "UTC". Anything else gives "".
      */
@@ -98,31 +94,33 @@ object Web {
         }
     }
 
-    @Volatile private var tzSource: String? = null
+    @Volatile private var guardSource: String? = null
+
+    /** Sixteen hex digits that follow from [seed] and [purpose] and say nothing about either. */
+    private fun derive(seed: Long, purpose: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest("prisma:$purpose:$seed".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     /**
-     * The script that makes pages see the clock of [zone] (assets/tz.js applied to the zone
-     * name), or null when the zone name is not usable.
+     * The script run in every page of a profile before the page's own scripts (assets/guard.js
+     * with its settings), or null when the profile needs none of it.
+     *
+     * [rtc] removes WebRTC, which sends UDP straight from the device and would show its real IP
+     * past the proxy. [zone] is the time zone pages are shown. [fp] adds the profile's own noise
+     * to canvas, WebGL and audio read-outs. The script also covers the blank frames a page makes,
+     * where WebView itself does not run it. It closes the usual routes; a page written to detect
+     * or get around it can, and web workers are not covered.
      */
-    fun tzScript(ctx: android.content.Context, zone: String): String? {
+    fun guardScript(ctx: android.content.Context, seed: Long, rtc: Boolean, zone: String, fp: Boolean): String? {
         val z = zone(zone)
-        if (z.isEmpty()) return null
-        val source = tzSource ?: try {
-            ctx.assets.open("tz.js").use { it.readBytes().toString(Charsets.UTF_8) }.trim().also { tzSource = it }
+        if (!rtc && z.isEmpty() && !fp) return null
+        val source = guardSource ?: try {
+            ctx.assets.open("guard.js").use { it.readBytes().toString(Charsets.UTF_8) }.trim().also { guardSource = it }
         } catch (_: java.io.IOException) {
             return null
         }
-        return "$source(\"$z\");"
+        val cfg = org.json.JSONObject().put("key", derive(seed, "key")).put("rtc", rtc).put("tz", z).put("fp", fp).put("seed", derive(seed, "noise"))
+        return "$source($cfg);"
     }
-
-    const val RTC_GUARD_JS = "(function(){try{" +
-        "var k=['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate','RTCRtpSender','RTCRtpReceiver'];" +
-        "function scrub(w){try{for(var i=0;i<k.length;i++){try{Object.defineProperty(w,k[i],{value:undefined,writable:false,configurable:false})}catch(e){try{w[k[i]]=undefined}catch(f){}}}}catch(e){}}" +
-        "scrub(window);" +
-        "['contentWindow','contentDocument'].forEach(function(n){try{var d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,n);if(!d||!d.get)return;" +
-        "Object.defineProperty(HTMLIFrameElement.prototype,n,{enumerable:d.enumerable,configurable:false,get:function(){var r=d.get.call(this);" +
-        "try{if(r)scrub(n==='contentWindow'?r:r.defaultView)}catch(e){}return r}})}catch(e){}});" +
-        "}catch(e){}})()"
 }
 
 /** Plans the profiles that "Buat massal" creates. */
@@ -212,8 +210,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             inst ?: Db(ctx.applicationContext).also { inst = it }
         }
         const val DEFAULT_HOME = "https://www.google.com"
+        private val seeds = java.security.SecureRandom()
+
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 6
+        const val VERSION = 7
         private const val JAR_CHUNK = 200_000
         /**
          * Longest address kept as a bookmark or remembered tab. One row read back
@@ -238,7 +238,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
                 "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
                 "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
-                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '')"
+                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
         db.execSQL("CREATE TABLE jar(pid INTEGER PRIMARY KEY, json TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0)")
@@ -255,6 +255,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         if (oldVersion < 6) {
             db.execSQL("ALTER TABLE profiles ADD COLUMN tz_on INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE profiles ADD COLUMN tz TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE profiles ADD COLUMN fp_on INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN fp_seed INTEGER NOT NULL DEFAULT 0")
+            // Every existing profile gets a number of its own.
+            db.execSQL("UPDATE profiles SET fp_seed = random()")
         }
     }
 
@@ -288,18 +294,31 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
     fun lastId(): Long = readableDatabase.compileStatement("SELECT IFNULL(MAX(_id), 0) FROM profiles").simpleQueryForLong()
 
     fun profile(id: Long): Profile? =
-        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
+        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
             if (it.moveToFirst()) Profile(
-                it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0, it.getInt(7) != 0, it.getString(8)
+                it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0, it.getInt(7) != 0, it.getString(8),
+                it.getInt(9) != 0, it.getLong(10)
             ) else null
         }
 
     fun insert(name: String, proxy: String, ua: String = "", home: String = "", proxyOn: Boolean = true): Long =
         // Throws when the row cannot be written (full disk), instead of quietly returning -1.
-        writableDatabase.insertOrThrow("profiles", null, values(name, proxy, ua, home).apply { put("proxy_on", if (proxyOn) 1 else 0) })
+        writableDatabase.insertOrThrow("profiles", null, values(name, proxy, ua, home).apply {
+            put("proxy_on", if (proxyOn) 1 else 0)
+            put("fp_seed", seeds.nextLong())
+        })
 
     fun setProxyOn(id: Long, on: Boolean) {
         writableDatabase.execSQL("UPDATE profiles SET proxy_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    fun setFpOn(id: Long, on: Boolean) {
+        writableDatabase.execSQL("UPDATE profiles SET fp_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    /** Gives the profile the fingerprint number it had on the device a backup came from. */
+    fun setFpSeed(id: Long, seed: Long) {
+        writableDatabase.execSQL("UPDATE profiles SET fp_seed = ? WHERE _id = ?", arrayOf<Any>(seed, id))
     }
 
     fun setTzOn(id: Long, on: Boolean) {

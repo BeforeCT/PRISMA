@@ -348,6 +348,8 @@ class MainActivity : Activity() {
                     db.setDesktop(copy, p.desktop)
                     db.setTzOn(copy, p.tzOn)
                     db.setTz(copy, p.tz)
+                    // The copy keeps the setting but gets a fingerprint of its own, like any new profile.
+                    db.setFpOn(copy, p.fpOn)
                     db.jar(id)?.let { j -> db.setJar(copy, j.first, true) }
                     db.ownBookmarks(id).forEach { db.addBookmark(copy, it.title, it.url) }
                     if (!isDestroyed) reload()
@@ -371,6 +373,7 @@ class MainActivity : Activity() {
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
         val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", p?.tzOn ?: false)
+        val (fpRow, fpOn) = toggleRow("Sidik jari acak", p?.fpOn ?: false)
         // The zone found by "Tes proxy" in this sheet, stored with the profile when it is saved.
         var testedZone = ""
         val (desktopRow, desktop) = toggleRow("Mode desktop", p?.desktop ?: false)
@@ -409,6 +412,10 @@ class MainActivity : Activity() {
             .add(text("Situs melihat jam di lokasi proxy, bukan jam ponsel. Zonanya dibaca dari proxy saat profil dibuka. Tidak berlaku kalau proxy dimatikan.", Type.Footnote, pal.label2).apply {
                 setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
             })
+            .add(caption("Sidik jari"), 0).add(fpRow, 0)
+            .add(text("Gambar canvas, WebGL, dan audio yang dibaca situs diberi derau kecil khas profil ini, jadi tiap profil terlihat seperti perangkat berbeda. Tetap sama setiap profil dibuka.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
+            })
             .add(caption("Tampilan situs"), 0).add(desktopRow, 0)
             .add(caption("User agent"), 0).add(ua, 0)
             .add(caption("Halaman awal"), 0).add(home, 0)
@@ -427,6 +434,7 @@ class MainActivity : Activity() {
                     db.setProxyOn(saved, proxyOn.isOn)
                     db.setDesktop(saved, desktop.isOn)
                     db.setTzOn(saved, tzOn.isOn)
+                    db.setFpOn(saved, fpOn.isOn)
                     // A changed proxy may be somewhere else; its zone is read again when the profile opens.
                     if (testedZone.isNotEmpty()) db.setTz(saved, testedZone) else if (p != null && p.proxy != canon) db.setTz(saved, "")
                 } catch (_: android.database.sqlite.SQLiteException) {
@@ -446,6 +454,7 @@ class MainActivity : Activity() {
         val lines = field("Satu proxy per baris\nKosongkan untuk profil tanpa proxy", "", multiline = true).apply { minLines = 4 }
         val home = field(Db.DEFAULT_HOME.removePrefix("https://"))
         val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", false)
+        val (fpRow, fpOn) = toggleRow("Sidik jari acak", false)
         val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
         fun note(s: String) = text(s, Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
         val sheet = Sheet(this, "Buat massal")
@@ -455,6 +464,8 @@ class MainActivity : Activity() {
             .add(note("Tanpa proxy: kosongkan daftar dan isi jumlah. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran."))
             .add(tzRow)
             .add(note("Situs melihat jam di lokasi proxy, bukan jam ponsel."))
+            .add(fpRow)
+            .add(note("Tiap profil mendapat sidik jari canvas, WebGL, dan audio sendiri."))
             .add(caption("Halaman awal"), 0).add(home, 0)
             .add(note("Dibuka setiap profil pertama kali dibuka, misalnya x.com. Kosongkan untuk Google."))
             .add(error, 0)
@@ -471,6 +482,7 @@ class MainActivity : Activity() {
                     for ((name, proxy) in plan.profiles) {
                         val made = db.insert(name, proxy, home = start)
                         if (tzOn.isOn && proxy.isNotEmpty()) db.setTzOn(made, true)
+                        if (fpOn.isOn) db.setFpOn(made, true)
                     }
                     sql.setTransactionSuccessful()
                 } catch (e: android.database.sqlite.SQLiteException) {
