@@ -80,4 +80,4 @@ Pasang `dist/app-arm64-v8a-release.apk` di ponsel 64-bit, atau `app-universal-re
 
 [MIT](LICENSE). Siapa pun boleh memakai, mengubah, menyebarkan, dan menjual kode ini, asalkan pemberitahuan hak cipta dan teks lisensinya ikut disertakan. Tidak ada jaminan apa pun.
 
-Kode pihak ketiga yang ikut terbangun ke dalam APK punya lisensinya sendiri: `androidx.webkit` (Apache-2.0) dan crate Rust di `core/Cargo.lock` (MIT atau Apache-2.0).
+Kode pihak ketiga yang ikut terbangun ke dalam APK punya lisensinya sendiri: `androidx.webkit` (Apache-2.0) dan crate Rust di `core/Cargo.lock`, semuanya berlisensi permisif (kebanyakan MIT atau Apache-2.0; ada juga ISC, BSD-3-Clause, Unicode-3.0, dan CDLA-Permissive-2.0). `cargo metadata` di folder `core/` menampilkan lisensi tiap crate.
