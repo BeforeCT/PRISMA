@@ -4,6 +4,10 @@ Browser multi-profil untuk Android: satu aplikasi, banyak identitas. Tiap profil
 
 ID paket Android (`app.lite.container`) berasal dari sebelum aplikasi bernama Prisma dan sengaja tidak diganti: Android menganggap ID paket yang berbeda sebagai aplikasi lain, sehingga pembaruan tidak bisa terpasang di atas versi lama dan semua profil pengguna hilang. Cadangan lama (format `litecontainer-backup`) juga tetap bisa dibaca. Ikonnya adalah ikon adaptif vektor: prisma berlapis tiga (satu lapis per identitas) di atas gradasi biru, dengan lapisan monokrom untuk ikon bertema Android 13+.
 
+## Unduh
+
+APK resmi ada di halaman [Releases](https://github.com/BeforeCT/PRISMA/releases). Pilih `Prisma-<versi>-arm64.apk` untuk ponsel 64-bit (hampir semua ponsel sekarang), atau `Prisma-<versi>-universal.apk` kalau ragu. Butuh Android 8.0 atau lebih baru.
+
 ## Cara kerja
 
 - **Render:** WebView sistem Android dengan API multi-profile (`androidx.webkit`). Tiap profil adalah satu profil WebView bernama `p<id>`. WebView hanya dibuat saat profil dibuka dan dihancurkan saat ditutup, jadi jumlah profil yang tersimpan tidak menambah pemakaian memori.
@@ -71,3 +75,9 @@ Pasang `dist/app-arm64-v8a-release.apk` di ponsel 64-bit, atau `app-universal-re
 - WebRTC bisa mengirim UDP di luar proxy. WebView tidak menyediakan sakelar untuk mematikannya.
 - Profil yang pernah dibuka tetap dimuat oleh WebView sampai aplikasi ditutup. Setelah membuka sangat banyak profil dalam satu sesi, tutup aplikasi dari daftar aplikasi terbaru untuk melepas memorinya.
 - Sidik jari perangkat (canvas, WebGL, font) sama untuk semua profil. Yang berbeda per profil hanya cookie, storage, proxy, dan user agent.
+
+## Lisensi
+
+[MIT](LICENSE). Siapa pun boleh memakai, mengubah, menyebarkan, dan menjual kode ini, asalkan pemberitahuan hak cipta dan teks lisensinya ikut disertakan. Tidak ada jaminan apa pun.
+
+Kode pihak ketiga yang ikut terbangun ke dalam APK punya lisensinya sendiri: `androidx.webkit` (Apache-2.0) dan crate Rust di `core/Cargo.lock` (MIT atau Apache-2.0).
