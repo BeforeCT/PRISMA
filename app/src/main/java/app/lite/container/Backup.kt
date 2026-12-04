@@ -17,6 +17,7 @@ import java.io.OutputStream
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -47,6 +48,11 @@ import javax.crypto.spec.SecretKeySpec
  *   only cookies travel, and they are written into a WebView profile the first
  *   time that profile is opened.
  *
+ * One profile can also travel on its own ([exportProfile]): a gzip of the same
+ * JSON with a single profile in it, which [importMerge] adds like any other.
+ * It carries what `backup.json` carries: settings, cookies, bookmarks, open
+ * tabs and the fingerprint number, not the site data files.
+ *
  * With a password the ZIP is wrapped as `LCB2 | salt(16) | nonce(8) | frames`,
  * each frame AES-256-GCM encrypted on its own so large backups stream in
  * constant memory. Version 0.1 files (`gzip` JSON, optionally `LCB1`) can
@@ -64,6 +70,15 @@ object Backup {
 
     /** Thrown for a wrong password and for an encrypted file that was altered or cut off. */
     class WrongPassword : IOException("wrong password or damaged file")
+
+    /** Thrown by [export] when its caller asked it to stop. What was written so far is not a backup. */
+    class Interrupted : IOException("backup interrupted")
+
+    /** Deepest nesting read from a backup's JSON. Real backups use four levels. */
+    private const val MAX_DEPTH = 32
+    /** Most open tabs taken from one profile in a backup. */
+    private const val MAX_TABS = 100
+    private const val COLUMNS = "_id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed"
 
     class Summary(val profiles: Int, val cookies: Int, val files: Int, val bytes: Long)
 
@@ -264,19 +279,111 @@ object Backup {
         }
     }
 
-    /** Writes the backup. Close every profile first so WebView has written its data to disk. */
-    fun export(ctx: Context, out: OutputStream, password: String, progress: (String) -> Unit): Summary {
+    /** Wraps [out] in the encryption layer when there is a password. */
+    private fun sealed(out: OutputStream, password: String): OutputStream {
+        val stream = BufferedOutputStream(out)
+        if (password.isEmpty()) return stream
+        val rnd = SecureRandom()
+        val salt = ByteArray(16).also { rnd.nextBytes(it) }
+        val nonce = ByteArray(8).also { rnd.nextBytes(it) }
+        stream.write(MAGIC2)
+        stream.write(salt)
+        stream.write(nonce)
+        return BufferedOutputStream(FrameOut(stream, key(password, salt), nonce), FRAME)
+    }
+
+    private fun marks(db: Db, pid: Long) = JSONArray().apply {
+        db.ownBookmarks(pid).forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
+    }
+
+    /** One profile as it is written into `backup.json`, from a row of [COLUMNS]. */
+    private fun profileJson(db: Db, c: android.database.Cursor): JSONObject {
+        val id = c.getLong(0)
+        val o = JSONObject()
+        o.put("name", c.getString(1))
+        o.put("proxy", c.getString(2))
+        o.put("ua", c.getString(3))
+        o.put("home", c.getString(4))
+        o.put("proxyOn", c.getInt(5) != 0)
+        o.put("desktop", c.getInt(6) != 0)
+        o.put("tzOn", c.getInt(7) != 0)
+        o.put("tz", c.getString(8))
+        o.put("fpOn", c.getInt(9) != 0)
+        o.put("fpSeed", c.getLong(10).toString())
+        o.put("bookmarks", marks(db, id))
+        val (tabs, active) = db.tabs(id)
+        if (tabs.isNotEmpty()) o.put("tabs", JSONArray().apply {
+            tabs.forEachIndexed { i, t -> put(JSONObject().put("url", t.url).put("title", t.title).put("desktop", t.desktop).put("active", i == active)) }
+        })
+        o.put("cookies", try {
+            JSONArray(db.jar(id)?.first ?: "[]")
+        } catch (_: org.json.JSONException) {
+            // A stored jar that cannot be read must not stand in the way of backing up everything else.
+            JSONArray()
+        })
+        return o
+    }
+
+    /**
+     * Writes one profile as a file of its own: settings, cookies, bookmarks, open tabs and its
+     * fingerprint number. Importing the file adds the profile to whatever is on that device.
+     */
+    fun exportProfile(ctx: Context, id: Long, out: OutputStream, password: String): Summary {
         val db = Db.get(ctx)
-        var stream: OutputStream = BufferedOutputStream(out)
-        if (password.isNotEmpty()) {
-            val rnd = SecureRandom()
-            val salt = ByteArray(16).also { rnd.nextBytes(it) }
-            val nonce = ByteArray(8).also { rnd.nextBytes(it) }
-            stream.write(MAGIC2)
-            stream.write(salt)
-            stream.write(nonce)
-            stream = BufferedOutputStream(FrameOut(stream, key(password, salt), nonce), FRAME)
+        val o = db.readableDatabase.rawQuery("SELECT $COLUMNS FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { c ->
+            require(c.moveToFirst()) { "Profil ini sudah tidak ada." }
+            profileJson(db, c)
         }
+        GZIPOutputStream(sealed(out, password)).use { gz ->
+            val w = gz.writer(Charsets.UTF_8)
+            w.write("{\"format\":\"$FORMAT\",\"version\":2,\"exported\":${System.currentTimeMillis()},\"single\":true,\"profiles\":[")
+            w.write(o.toString())
+            w.write("]}")
+            w.flush()
+        }
+        return Summary(1, o.getJSONArray("cookies").length(), 0, 0)
+    }
+
+    /**
+     * Copies the database file into [zip] as one consistent whole.
+     *
+     * Other threads may be writing (a scheduled backup runs while the app is in use), and a
+     * file copied in the middle of that is a damaged database. The copy is taken while this
+     * thread holds the write lock and the write-ahead log is empty: nothing can commit, so
+     * nothing can move pages into the file while it is read, and nothing is missing from it.
+     */
+    private fun copyDatabase(ctx: Context, db: Db, zip: OutputStream) {
+        val sql = db.writableDatabase
+        val file = ctx.getDatabasePath("lite.db")
+        val wal = File(file.path + "-wal")
+        var tries = 0
+        while (true) {
+            // Fold the write-ahead log into the main file so one file holds the whole database.
+            sql.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            sql.beginTransaction()
+            try {
+                // Something committed between the two steps, or a reader kept the log alive: go round again.
+                // After a few rounds the copy is taken anyway; nothing can change it while the lock is held.
+                if (wal.length() == 0L || ++tries >= 8) {
+                    FileInputStream(file).use { copy(it, zip) }
+                    return
+                }
+            } finally {
+                sql.endTransaction()
+            }
+        }
+    }
+
+    /** Writes the backup. Close every profile first so WebView has written its data to disk. */
+    fun export(ctx: Context, out: OutputStream, password: String, progress: (String) -> Unit): Summary = export(ctx, out, password, { false }, progress)
+
+    /**
+     * Writes the backup, stopping with [Interrupted] as soon as [abort] says yes. It is asked
+     * between profiles and between files.
+     */
+    fun export(ctx: Context, out: OutputStream, password: String, abort: () -> Boolean, progress: (String) -> Unit): Summary {
+        val db = Db.get(ctx)
+        val stream = sealed(out, password)
         var profiles = 0
         var cookies = 0
         var files = 0
@@ -284,44 +391,33 @@ object Backup {
         ZipOutputStream(stream).use { zip ->
             zip.putNextEntry(ZipEntry("backup.json"))
             val w = zip.writer(Charsets.UTF_8)
-            fun marks(pid: Long) = JSONArray().apply {
-                db.ownBookmarks(pid).forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
+            w.write("{\"format\":\"$FORMAT\",\"version\":2,\"exported\":${System.currentTimeMillis()},\"bookmarks\":${marks(db, 0)},\"profiles\":[")
+            // The list is fixed first and each profile is then read on its own, so profiles made or
+            // removed while the backup runs cannot make another one appear twice or not at all.
+            val ids = db.readableDatabase.rawQuery("SELECT _id FROM profiles ORDER BY _id", null).use { c ->
+                LongArray(c.count).also { a -> var i = 0; while (c.moveToNext()) a[i++] = c.getLong(0) }
             }
-            w.write("{\"format\":\"$FORMAT\",\"version\":2,\"exported\":${System.currentTimeMillis()},\"bookmarks\":${marks(0)},\"profiles\":[")
-            db.readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed FROM profiles ORDER BY _id", null).use { c ->
-                while (c.moveToNext()) {
-                    val jar = JSONArray(db.jar(c.getLong(0))?.first ?: "[]")
-                    val o = JSONObject()
-                    o.put("name", c.getString(1))
-                    o.put("proxy", c.getString(2))
-                    o.put("ua", c.getString(3))
-                    o.put("home", c.getString(4))
-                    o.put("proxyOn", c.getInt(5) != 0)
-                    o.put("desktop", c.getInt(6) != 0)
-                    o.put("tzOn", c.getInt(7) != 0)
-                    o.put("tz", c.getString(8))
-                    o.put("fpOn", c.getInt(9) != 0)
-                    o.put("fpSeed", c.getLong(10).toString())
-                    o.put("bookmarks", marks(c.getLong(0)))
-                    o.put("cookies", jar)
-                    if (profiles > 0) w.write(",")
-                    w.write(o.toString())
-                    profiles++
-                    cookies += jar.length()
-                    if (profiles % 25 == 0) progress("$profiles profil")
-                }
+            for (id in ids) {
+                if (abort()) throw Interrupted()
+                val o = db.readableDatabase.rawQuery("SELECT $COLUMNS FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { c ->
+                    if (c.moveToFirst()) profileJson(db, c) else null
+                } ?: continue
+                if (profiles > 0) w.write(",")
+                w.write(o.toString())
+                profiles++
+                cookies += o.getJSONArray("cookies").length()
+                if (profiles % 25 == 0) progress("$profiles profil")
             }
             w.write("]}")
             w.flush()
             zip.closeEntry()
 
-            // Fold the write-ahead log into the main file so one file holds the whole database.
-            db.writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
             zip.putNextEntry(ZipEntry("db/lite.db"))
-            FileInputStream(ctx.getDatabasePath("lite.db")).use { copy(it, zip) }
+            copyDatabase(ctx, db, zip)
             zip.closeEntry()
 
             walk(webDir(ctx), "webview/") { f, name ->
+                if (abort()) throw Interrupted()
                 try {
                     FileInputStream(f).use { input ->
                         zip.putNextEntry(ZipEntry(name))
@@ -338,15 +434,18 @@ object Backup {
         return Summary(profiles, cookies, files, bytes)
     }
 
-    private fun readValue(r: JsonReader): Any? = when (r.peek()) {
+    private fun readValue(r: JsonReader, depth: Int = 0): Any? = when (r.peek()) {
         JsonToken.BEGIN_ARRAY -> JSONArray().also { a ->
+            // A file made to nest without end would otherwise run this thread out of stack.
+            require(depth < MAX_DEPTH) { "File cadangan rusak." }
             r.beginArray()
-            while (r.hasNext()) a.put(readValue(r) ?: JSONObject.NULL)
+            while (r.hasNext()) a.put(readValue(r, depth + 1) ?: JSONObject.NULL)
             r.endArray()
         }
         JsonToken.BEGIN_OBJECT -> JSONObject().also { o ->
+            require(depth < MAX_DEPTH) { "File cadangan rusak." }
             r.beginObject()
-            while (r.hasNext()) o.put(r.nextName(), readValue(r) ?: JSONObject.NULL)
+            while (r.hasNext()) o.put(r.nextName(), readValue(r, depth + 1) ?: JSONObject.NULL)
             r.endObject()
         }
         JsonToken.STRING -> r.nextString()
@@ -397,6 +496,19 @@ object Backup {
                             cookieCount += cookies.length()
                         }
                         addMarks(id, o.optJSONArray("bookmarks"))
+                        o.optJSONArray("tabs")?.let { list ->
+                            val tabs = ArrayList<SavedTab>()
+                            var active = 0
+                            for (i in 0 until minOf(list.length(), MAX_TABS)) {
+                                val t = list.optJSONObject(i) ?: continue
+                                val url = t.optString("url")
+                                // The file is not trusted: only web pages are reopened.
+                                if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+                                if (t.optBoolean("active")) active = tabs.size
+                                tabs.add(SavedTab(url, t.optString("title"), t.optBoolean("desktop")))
+                            }
+                            if (tabs.isNotEmpty()) db.saveTabs(id, tabs, active)
+                        }
                         n++
                         if (n % 25 == 0) progress("$n profil")
                     }
@@ -420,8 +532,15 @@ object Backup {
         val sql = db.writableDatabase
         sql.beginTransaction()
         try {
+            val sink = ByteArray(64 * 1024)
             val result = when (kind) {
-                Kind.JSON_ONLY -> readProfiles(db, GZIPInputStream(plain), progress)
+                Kind.JSON_ONLY -> {
+                    val gz = GZIPInputStream(plain)
+                    val found = readProfiles(db, gz, progress)
+                    // Read to the end so a damaged or cut-off file is noticed before committing.
+                    while (gz.read(sink) >= 0) Unit
+                    found
+                }
                 Kind.FULL -> {
                     val zip = ZipInputStream(plain)
                     var found: Summary? = null
@@ -431,7 +550,6 @@ object Backup {
                     }
                     // Read to the end so a damaged or truncated file is noticed before committing.
                     if (found != null) while (zip.nextEntry != null) Unit
-                    val sink = ByteArray(64 * 1024)
                     while (plain.read(sink) >= 0) Unit
                     found ?: throw IllegalArgumentException("Cadangan tidak berisi daftar profil.")
                 }
@@ -444,6 +562,56 @@ object Backup {
         } finally {
             sql.endTransaction()
         }
+    }
+
+    /**
+     * Reads a backup to its end without changing anything and returns how many profiles it holds.
+     * Throws when the file is damaged, cut off, or (for a whole-app backup) lacks its database.
+     */
+    fun verify(input: BufferedInputStream, password: String): Int {
+        val (kind, plain) = open(input, password)
+        fun count(json: InputStream): Int {
+            val r = JsonReader(InputStreamReader(json, Charsets.UTF_8))
+            var n = -1
+            r.beginObject()
+            while (r.hasNext()) {
+                if (r.nextName() == "profiles") {
+                    n = 0
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        r.skipValue()
+                        n++
+                    }
+                    r.endArray()
+                } else r.skipValue()
+            }
+            r.endObject()
+            return n
+        }
+        val sink = ByteArray(64 * 1024)
+        var found = -1
+        when (kind) {
+            Kind.JSON_ONLY -> {
+                val gz = GZIPInputStream(plain)
+                found = count(gz)
+                while (gz.read(sink) >= 0) Unit
+            }
+            Kind.FULL -> {
+                val zip = ZipInputStream(plain)
+                var haveDb = false
+                while (true) {
+                    val e = zip.nextEntry ?: break
+                    if (e.name == "backup.json") found = count(zip)
+                    if (e.name == "db/lite.db") haveDb = true
+                    // Reading an entry to its end checks it against its checksum.
+                    while (zip.read(sink) >= 0) Unit
+                }
+                while (plain.read(sink) >= 0) Unit
+                if (!haveDb) throw IOException("Cadangan tidak lengkap: basis data profil tidak ada.")
+            }
+        }
+        if (found < 0) throw IOException("Cadangan tidak berisi daftar profil.")
+        return found
     }
 
     private fun staging(ctx: Context) = File(ctx.filesDir, STAGING)

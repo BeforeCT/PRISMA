@@ -93,6 +93,8 @@ class CookiesActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // The cookie screen writes into a profile's WebView data, like a browser does.
+        BrowserActivity.open.incrementAndGet()
         styleWindow()
         val id = intent.getLongExtra("id", -1)
         val profile = Db.get(this).profile(id)
@@ -421,6 +423,11 @@ class CookiesActivity : Activity() {
             }
         }
         sheet.cancel().show()
+    }
+
+    override fun onDestroy() {
+        if (BrowserActivity.open.decrementAndGet() == 0) AutoBackup.kick(this)
+        super.onDestroy()
     }
 
     companion object {

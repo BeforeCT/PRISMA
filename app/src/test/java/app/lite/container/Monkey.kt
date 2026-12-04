@@ -45,6 +45,58 @@ object Monkey {
     /** Text built from the pieces parsers care about, plus the characters that usually break them. */
     fun junk(rnd: Random, max: Int = 24) = buildString { repeat(rnd.nextInt(max)) { append(atoms[rnd.nextInt(atoms.size)]) } }
 
+    /** A backup folder that is a plain directory, with switches for the ways a real one lets you down. */
+    class DirFolder(val dir: java.io.File) : AutoBackup.Folder {
+        /** Bytes that can be written before the "disk" is full; -1 for no limit. */
+        var failAfter = -1L
+        /** Reading a file back gives it with one byte changed. */
+        var corruptRead = false
+        var failDelete = false
+        var failCreate = false
+
+        override fun list() = (dir.listFiles() ?: emptyArray()).filter { it.isFile }.map { AutoBackup.Entry(it.name, it) }
+
+        override fun create(name: String): AutoBackup.Entry {
+            if (failCreate) throw java.io.FileNotFoundException("no such folder")
+            val f = java.io.File(dir, name)
+            f.createNewFile()
+            return AutoBackup.Entry(name, f)
+        }
+
+        override fun write(e: AutoBackup.Entry): java.io.OutputStream {
+            val out = java.io.FileOutputStream(e.ref as java.io.File)
+            val limit = failAfter
+            if (limit < 0) return out
+            return object : java.io.OutputStream() {
+                var n = 0L
+                override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    val room = (limit - n).coerceAtLeast(0).toInt()
+                    if (len > room) {
+                        out.write(b, off, room)
+                        n = limit
+                        throw java.io.IOException("No space left on device")
+                    }
+                    out.write(b, off, len)
+                    n += len
+                }
+                override fun close() = out.close()
+            }
+        }
+
+        override fun read(e: AutoBackup.Entry): java.io.InputStream {
+            val bytes = (e.ref as java.io.File).readBytes()
+            if (corruptRead && bytes.size > 100) bytes[bytes.size / 2] = (bytes[bytes.size / 2] + 1).toByte()
+            return java.io.ByteArrayInputStream(bytes)
+        }
+
+        override fun delete(e: AutoBackup.Entry) {
+            if (failDelete || !(e.ref as java.io.File).delete()) throw java.io.IOException("cannot delete")
+        }
+    }
+
+    val AUTO_NAME = Regex("prisma-otomatis-\\d{8}-\\d{6}(-\\d+)?\\.lcb")
+
     class FakeCookies(n: Int) : CookieSource {
         val jar = ArrayList<Ck>().apply { repeat(n) { add(Ck("c$it", "value-$it", if (it % 3 == 0) ".x.com" else ".site${it % 50}.example", secure = it % 2 == 0)) } }
         override fun list(extraUrl: String?): List<Ck> = jar.sortedWith(compareBy({ it.site }, { it.host }, { it.name }))

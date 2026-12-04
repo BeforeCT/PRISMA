@@ -326,6 +326,7 @@ class StressTest {
         val first = Robolectric.buildActivity(MainActivity::class.java).setup()
         idle()
         tap(content(first.get()), "Ekspor")
+        tap(sheet(), "Ekspor sekarang")
         all(sheet(), EditText::class.java).single().setText("rahasia")
         tap(sheet(), "Pilih lokasi simpan")
         val state = android.os.Bundle()
@@ -956,5 +957,265 @@ class StressTest {
         Downloads.items.clear()
         report("monkey_presses=$presses monkey_ms=$took profiles_left=${db.count()} cookie_screen_20000_cookies_rows=$rows ms=$big")
         assertTrue("the monkey pressed almost nothing ($presses)", presses > 2000)
+    }
+
+    // ---- backups under load ---------------------------------------------------------------------
+
+    @Test
+    fun backupsStayWholeWhileEverythingElseIsGoingOn() {
+        ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().clear().commit()
+        BrowserActivity.open.set(0)
+        val db = Db.get(ctx)
+        val rnd = Random(11)
+        val jar = CookieText.toJson((0 until 40).map { Ck("c$it", "v".repeat(1 + it), ".site$it.example") })
+        db.writableDatabase.beginTransaction()
+        repeat(3000) {
+            val id = db.insert("P$it", if (it % 3 == 0) "" else "socks5://u$it:p@10.0.${it / 250}.${it % 250}:1080")
+            if (it % 4 == 0) db.setJar(id, jar, false)
+            if (it % 50 == 0) db.saveTabs(id, listOf(SavedTab("https://t$it.example/", "t", it % 100 == 0)), 0)
+        }
+        db.writableDatabase.setTransactionSuccessful()
+        db.writableDatabase.endTransaction()
+
+        // 1. A whole-app export while another thread keeps changing the database. Every database
+        //    file that ends up in a backup must be a sound database, not one caught mid-write.
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val writes = AtomicInteger()
+        val writerError = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val writer = thread {
+            val r = Random(5)
+            try {
+                while (!stop.get()) {
+                    val id = db.insert("W${writes.incrementAndGet()}", "http://h${r.nextInt(999)}.example:8080")
+                    db.setJar(id, jar, r.nextBoolean())
+                    db.saveTabs(id, (0 until r.nextInt(6)).map { SavedTab("https://w$it.example/", "w") }, 0)
+                    db.addBookmark(id, "b", "https://b${r.nextInt(99)}.example/")
+                    if (r.nextInt(3) == 0) db.delete(id)
+                    if (r.nextInt(40) == 0) db.deleteMany(db.ids("W").take(20))
+                }
+            } catch (t: Throwable) {
+                writerError.set(t)
+            }
+        }
+        var exports = 0
+        val exportMs = time {
+            repeat(14) { round ->
+                val pw = if (round % 2 == 0) "" else "pw"
+                val out = ByteArrayOutputStream()
+                val s = Backup.export(ctx, out, pw) {}
+                val bytes = out.toByteArray()
+                assertEquals(s.profiles, Backup.verify(BufferedInputStream(ByteArrayInputStream(bytes)), pw))
+                if (round % 2 == 0) {
+                    val copy = File(ctx.cacheDir, "copy-$round.db")
+                    java.util.zip.ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                        while (true) {
+                            val e = zip.nextEntry ?: break
+                            if (e.name == "db/lite.db") copy.writeBytes(zip.readBytes())
+                        }
+                    }
+                    android.database.sqlite.SQLiteDatabase.openDatabase(copy.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { d ->
+                        d.rawQuery("PRAGMA integrity_check", null).use { c ->
+                            assertTrue(c.moveToFirst())
+                            assertEquals("the database inside backup $round", "ok", c.getString(0))
+                        }
+                        d.rawQuery("SELECT COUNT(*) FROM profiles", null).use { c -> c.moveToFirst(); assertTrue(c.getInt(0) >= 3000 - 0) }
+                    }
+                    copy.delete()
+                }
+                exports++
+            }
+        }
+        stop.set(true)
+        writer.join()
+        writerError.get()?.let { throw AssertionError("the writer was broken by the export", it) }
+        assertTrue("the writer barely ran (${writes.get()})", writes.get() > 50)
+
+        // 2. Scheduled backups with a folder that fails in a different way every time.
+        val dir = File(ctx.cacheDir, "auto-stress").apply { deleteRecursively(); mkdirs() }
+        File(dir, "prisma-otomatis-20190101-000000.lcb").writeText("someone else's")
+        val folder = Monkey.DirFolder(dir)
+        AutoBackup.setTree(ctx, "content://x/tree/primary%3AP")
+        var now = 1_800_000_000_000L
+        AutoBackup.save(ctx, true, 1, 3, "", now)
+        fun ours() = dir.list()!!.filter { Monkey.AUTO_NAME.matches(it) && !it.contains("20190101") }
+        var done = 0
+        var failed = 0
+        var later = 0
+        val chaosMs = time {
+            repeat(60) { i ->
+                now += 26 * 3_600_000L
+                folder.failAfter = -1; folder.corruptRead = false; folder.failDelete = false; folder.failCreate = false
+                BrowserActivity.open.set(0)
+                var asks = 0
+                var abortAt = Int.MAX_VALUE
+                val clean = i % 5 == 4
+                if (!clean) when (rnd.nextInt(7)) {
+                    0 -> folder.failAfter = rnd.nextInt(400_000).toLong()
+                    1 -> folder.corruptRead = true
+                    2 -> folder.failDelete = true
+                    3 -> folder.failCreate = true
+                    4 -> abortAt = rnd.nextInt(4000)
+                    5 -> BrowserActivity.open.set(1)
+                    else -> { folder.failAfter = rnd.nextInt(2000).toLong(); folder.failDelete = true }
+                }
+                when (val r = AutoBackup.run(ctx, false, folder, now) { ++asks > abortAt }) {
+                    is AutoBackup.Result.Done -> done++
+                    is AutoBackup.Result.Failed -> failed++
+                    AutoBackup.Result.Later -> later++
+                    else -> if (clean) error("a clean run did nothing: $r")
+                }
+                // Whatever went wrong, the other install's file is never touched.
+                assertEquals("someone else's", File(dir, "prisma-otomatis-20190101-000000.lcb").readText())
+                if (clean) {
+                    val files = ours()
+                    assertTrue("after a clean run there are ${files.size} files", files.size in 1..3)
+                    val n = db.count().toInt()
+                    for (f in files) assertEquals("$f is not a whole backup", n, Backup.verify(BufferedInputStream(java.io.FileInputStream(File(dir, f))), ""))
+                }
+            }
+        }
+        BrowserActivity.open.set(0)
+        assertTrue("chaos never produced each outcome: done=$done failed=$failed later=$later", done >= 12 && failed >= 5 && later >= 2)
+        dir.deleteRecursively()
+
+        // 3. Single-profile files with random damage: either refused whole or taken whole, never a crash.
+        val one = db.readableDatabase.compileStatement("SELECT MIN(_id) FROM profiles").simpleQueryForLong()
+        val original = db.profile(one)!!
+        val originalJar = db.jar(one)!!.first
+        var refused = 0
+        var taken = 0
+        val fuzzMs = time {
+            for (pw in listOf("", "pw")) {
+                val good = ByteArrayOutputStream().also { Backup.exportProfile(ctx, one, it, pw) }.toByteArray()
+                repeat(if (pw.isEmpty()) 500 else 120) {
+                    val bad = when (rnd.nextInt(5)) {
+                        0 -> good.copyOf(rnd.nextInt(good.size))
+                        1 -> good.copyOf().also { b -> repeat(1 + rnd.nextInt(4)) { b[rnd.nextInt(b.size)] = rnd.nextInt(256).toByte() } }
+                        2 -> good + ByteArray(1 + rnd.nextInt(300)).also(rnd::nextBytes)
+                        3 -> ByteArray(rnd.nextInt(600)).also(rnd::nextBytes)
+                        else -> good.copyOfRange(rnd.nextInt(good.size), good.size)
+                    }
+                    val before = db.count()
+                    try {
+                        Backup.importMerge(ctx, BufferedInputStream(ByteArrayInputStream(bad)), pw) {}
+                        taken++
+                        assertEquals(before + 1, db.count())
+                        // A file that is taken (bytes added after its end, say) must give the profile exactly as it was.
+                        val got = db.profile(db.lastId())!!
+                        assertEquals(listOf(original.name, original.proxy, original.fpSeed.toString()), listOf(got.name, got.proxy, got.fpSeed.toString()))
+                        assertEquals(originalJar, db.jar(got.id)!!.first)
+                    } catch (_: Exception) {
+                        refused++
+                        assertEquals("a refused file left something behind", before, db.count())
+                    }
+                }
+            }
+        }
+        assertTrue("almost nothing was refused: taken=$taken refused=$refused", refused > 350)
+        report("export_under_writes=$exports in ${exportMs}ms writes=${writes.get()} auto_chaos_60_runs_ms=$chaosMs done=$done failed=$failed later=$later fuzz_one_profile_files=${taken + refused} refused=$refused ms=$fuzzMs")
+    }
+
+    @Test
+    fun oneProfileExportAndBackupSettingsThroughTheScreen() {
+        ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().clear().commit()
+        BrowserActivity.open.set(0)
+        val db = Db.get(ctx)
+        db.insert("Lain", "socks5://u:p@other.example:1080")
+        val id = db.insert("Akun / Toko: é", "socks5://u:p@h.example:1080")
+        db.setJar(id, CookieText.toJson(listOf(Ck("sid", "abc", ".x.com"))), false)
+        fun result(a: Activity, request: Int, uri: android.net.Uri) {
+            Activity::class.java.getDeclaredMethod("onActivityResult", Int::class.java, Int::class.java, Intent::class.java)
+                .apply { isAccessible = true }.invoke(a, request, Activity.RESULT_OK, Intent().setData(uri))
+        }
+        fun waitFor(vararg titles: String): List<String> {
+            val deadline = System.currentTimeMillis() + 60_000
+            while (System.currentTimeMillis() < deadline) {
+                idle()
+                val t = dialog()?.let { texts(it.window!!.decorView) }
+                if (t != null && titles.any { it in t }) return t
+                Thread.sleep(20)
+            }
+            error("none of ${titles.toList()} appeared: ${dialog()?.let { texts(it.window!!.decorView) }}")
+        }
+
+        // Long-press a profile, export it with a password, and have Android recreate the screen behind the file picker.
+        val first = Robolectric.buildActivity(MainActivity::class.java).setup()
+        idle()
+        val list = profileList(first.get())
+        val pos = (0 until list.adapter.count).first { list.adapter.getItemId(it) == id }
+        list.onItemLongClickListener!!.onItemLongClick(list, null, pos, id)
+        idle()
+        tap(sheet(), "Ekspor profil ini")
+        all(sheet(), EditText::class.java).single().setText("rahasia")
+        tap(sheet(), "Pilih lokasi simpan")
+        val started = org.robolectric.Shadows.shadowOf(first.get()).nextStartedActivity
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, started.action)
+        val title = started.getStringExtra(Intent.EXTRA_TITLE)!!
+        assertTrue("file name '$title'", Regex("prisma-profil-[A-Za-z0-9 _-]+\\.lcb").matches(title))
+        val state = android.os.Bundle()
+        first.saveInstanceState(state).pause().stop().destroy()
+        val second = Robolectric.buildActivity(MainActivity::class.java).create(state).start().resume().visible().get()
+        val uri = android.net.Uri.parse("content://prisma.test/one.lcb")
+        val file = ByteArrayOutputStream()
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerOutputStream(uri, file)
+        result(second, 12, uri)
+        assertTrue(waitFor("Ekspor selesai", "Gagal").contains("Ekspor selesai"))
+        dialog()!!.dismiss()
+        val bytes = file.toByteArray()
+        assertEquals("the file was written without the password", "LCB2", String(bytes, 0, 4))
+        assertEquals(1, Backup.verify(BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia"))
+        Backup.importMerge(ctx, BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia") {}
+        assertEquals("the right profile, not the first one", "Akun / Toko: é", db.profile(db.lastId())!!.name)
+        // The profile was deleted while the file picker was open: a message, not a crash, and no file left.
+        db.delete(id)
+        val gone = ByteArrayOutputStream()
+        val goneUri = android.net.Uri.parse("content://prisma.test/gone.lcb")
+        org.robolectric.Shadows.shadowOf(ctx.contentResolver).registerOutputStream(goneUri, gone)
+        result(second, 12, goneUri)
+        assertTrue(waitFor("Ekspor selesai", "Gagal").contains("Gagal"))
+        dialog()!!.dismiss()
+
+        // Backup settings: the schedule cannot be switched on without a folder.
+        tap(content(second), "Ekspor")
+        tap(sheet(), "Cadangan otomatis")
+        assertTrue(texts(sheet()).contains("Belum dipilih"))
+        all(sheet(), Toggle::class.java).single().performClick()
+        idle()
+        tap(sheet(), "Simpan")
+        assertTrue(texts(sheet()).contains("Pilih folder dulu"))
+        assertFalse(AutoBackup.settings(ctx).on)
+        dialog()!!.dismiss()
+        // A folder is picked: it is shown, remembered, and the switch works.
+        tap(content(second), "Ekspor")
+        tap(sheet(), "Cadangan otomatis")
+        all(sheet(), EditText::class.java).single().setText("kunci")
+        tap(sheet(), "Tiap minggu")
+        tap(sheet(), "Pilih folder")
+        result(second, 13, android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADownload%2FPrisma"))
+        idle()
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Download/Prisma"))
+        assertEquals("what was typed before picking the folder is kept", "kunci", all(sheet(), EditText::class.java).single().text.toString())
+        all(sheet(), Toggle::class.java).single().performClick()
+        idle()
+        tap(sheet(), "Simpan")
+        val saved = AutoBackup.settings(ctx)
+        assertTrue(saved.on)
+        assertEquals(listOf<Any>(7, "kunci"), listOf(saved.days, saved.password))
+        assertEquals(1, (ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler).allPendingJobs.size)
+        // The folder cannot be reached (here: no such provider). "Back up now" says so.
+        tap(content(second), "Ekspor")
+        tap(sheet(), "Cadangan otomatis")
+        tap(sheet(), "Cadangkan sekarang")
+        assertTrue(waitFor("Gagal", "Cadangan tersimpan").contains("Gagal"))
+        dialog()!!.dismiss()
+        assertTrue(AutoBackup.settings(ctx).lastError.isNotEmpty())
+        // Opening the app with a due backup and an unreachable folder must not disturb anything.
+        second.finish()
+        val third = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        Thread.sleep(300)
+        idle()
+        third.finish()
+        ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().clear().commit()
     }
 }

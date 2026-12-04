@@ -62,6 +62,10 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 1. Ekspor dengan sandi saat ada 2000 profil. Catat lamanya dan ukuran berkas.
 2. Hapus data aplikasi, pulihkan penuh dari berkas tadi. Aplikasi menutup dan membuka ulang; semua profil kembali dan satu akun yang tadinya login masih login.
 3. Coba pulihkan berkas yang bukan cadangan (foto apa saja). Harus ditolak dengan pesan.
+4. **Ekspor satu profil.** Tekan lama satu profil yang sudah login → "Ekspor profil ini" → beri sandi → simpan. Kirim berkasnya ke ponsel lain (atau hapus profilnya), lalu Impor. Yang diharapkan: satu profil baru dengan nama, proxy, dan tab yang sama, dan akunnya masih login setelah dibuka. Profil lain tidak berubah.
+5. **Cadangan otomatis, sekarang juga.** Ekspor → Cadangan otomatis → Pilih folder (buat folder baru, misalnya `Download/Prisma`) → nyalakan → Simpan. Buka lagi lembarnya → "Cadangkan sekarang". Yang diharapkan: pesan "Cadangan tersimpan" dan satu berkas `prisma-otomatis-TANGGAL-JAM.lcb` di folder itu. Catat kalau pemilih folder menolak folder tertentu.
+6. **Cadangan otomatis, terjadwal.** Biarkan jadwal "Tiap hari" menyala. Besoknya periksa folder: harus ada berkas baru tanpa Anda melakukan apa pun selain memakai ponsel seperti biasa. Kalau tidak ada, buka Prisma sekali dan periksa lagi beberapa detik kemudian; catat mana yang terjadi. Ini menunjukkan apakah ponsel Anda menjalankan job latar belakang.
+7. Pulihkan penuh dari salah satu berkas `prisma-otomatis-…` (langkah 2 dengan berkas itu).
 
 ## 7. Gangguan
 

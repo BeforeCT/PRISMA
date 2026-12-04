@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.10.1 (`versionCode 17`), APK arm64 sekitar 1,66 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.11.0 (`versionCode 18`), APK arm64 sekitar 1,67 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -108,6 +108,20 @@ sh test.sh
 ```
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
+
+## Perubahan 0.11.0
+
+Dua fitur dan tiga perbaikan yang ditemukan oleh uji tekanan untuk fitur itu.
+
+- **Cadangan otomatis** (`AutoBackup.kt`). Pengaturan di `SharedPreferences` "auto-backup" (bukan di basis data, karena izin folder berlaku per perangkat). Dua pemicu: `BackupJob` (JobScheduler, tiap 6 jam hanya memeriksa apakah sudah waktunya; `setPersisted`, karena itu ada izin `RECEIVE_BOOT_COMPLETED`) dan `AutoBackup.kick` dari `MainActivity.onResume` serta saat browser atau layar Cookie terakhir ditutup, karena banyak ponsel tidak menjalankan job aplikasi yang "ditidurkan". Tidak memakai WorkManager supaya dependensi tetap satu.
+  - Folder lewat SAF (`ACTION_OPEN_DOCUMENT_TREE` + izin tetap), dibungkus antarmuka `AutoBackup.Folder` supaya bisa diuji dengan direktori biasa.
+  - Aturan: berkas baru dihitung berhasil hanya setelah dibaca ulang dari folder (`Backup.verify`) dan jumlah profilnya cocok; berkas setengah jadi dihapus, juga bila aplikasi dimatikan di tengah (namanya dicatat di `pending` sebelum menulis); yang dihapus untuk rotasi hanya nama di daftar `good` milik pemasangan ini, jadi cadangan dari sebelum pasang ulang tidak pernah disentuh; tidak menulis saat ada profil terbuka (`BrowserActivity.open`, juga dinaikkan layar Cookie) dan berhenti di tengah bila ada yang dibuka; tidak menulis saat jumlah profil nol; setelah gagal menunggu satu jam.
+  - `AutoBackup.warning` memberi peringatan paling banyak sekali sehari bila kegagalan sudah lebih lama dari satu jadwal ditambah sehari.
+- **Ekspor satu profil** (`Backup.exportProfile`): gzip dari JSON yang sama dengan `backup.json`, satu profil, opsional dibungkus `LCB2`. `Backup.kind` membacanya sebagai `JSON_ONLY`, sehingga Impor langsung menambahkannya. Sejak versi ini JSON profil juga memuat `tabs`; saat impor hanya alamat `http(s)` yang diterima dan paling banyak 100.
+- **Perbaikan: salinan basis data di dalam cadangan bisa rusak** bila thread lain menulis saat berkasnya disalin. `Backup.copyDatabase` sekarang menyalin sambil memegang kunci tulis dengan WAL kosong. Dengan salinan lama, uji `backupsStayWholeWhileEverythingElseIsGoingOn` gagal dengan `database disk image is malformed`.
+- **Perbaikan: `Db.jar` membaca teks cookie dalam beberapa kueri terpisah**; penghapusan atau penggantian di tengahnya memberi teks kosong atau campuran. Sekarang dalam satu transaksi. Ekspor juga membekukan daftar id profil lebih dulu, dan jar yang tidak terbaca tidak lagi menggagalkan seluruh ekspor.
+- **Perbaikan:** JSON cadangan yang bersarang tanpa batas ditolak pada kedalaman 32 (sebelumnya menghabiskan stack), dan berkas `JSON_ONLY` dibaca sampai habis sebelum transaksi impor disahkan, sehingga berkas terpotong tidak mengimpor sebagian.
+- Belum diuji di ponsel: pemilih folder dan penulisan lewat penyedia dokumen yang sebenarnya (`TreeFolder`), apakah job berjalan di ponsel pemilik, dan ekspor/impor satu profil dari ponsel ke ponsel.
 
 ## Perubahan 0.10.1
 

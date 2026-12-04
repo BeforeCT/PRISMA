@@ -88,6 +88,7 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        open.incrementAndGet()
         styleWindow()
         db = Db.get(this)
         val p = db.profile(intent.getLongExtra("id", -1))
@@ -1100,10 +1101,14 @@ class BrowserActivity : Activity() {
 
     override fun onDestroy() {
         teardown()
+        // A backup that was waiting for the profiles to be closed can go ahead now.
+        if (open.decrementAndGet() == 0) AutoBackup.kick(this)
         super.onDestroy()
     }
 
     companion object {
+        /** Browser screens alive in this process. While there is one, WebView may be writing its files. */
+        val open = java.util.concurrent.atomic.AtomicInteger(0)
         private const val REQ_FILE = 20
         /** How long opening a profile waits for the proxy to say where it is. */
         private const val ZONE_TIMEOUT_MS = 8000

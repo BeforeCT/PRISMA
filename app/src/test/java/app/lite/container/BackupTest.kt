@@ -818,4 +818,277 @@ class BackupTest {
         }
         old.close()
     }
+
+    private fun gz(text: String) = ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(text.toByteArray()) } }.toByteArray()
+
+    private fun clearAuto() {
+        ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().clear().commit()
+        BrowserActivity.open.set(0)
+    }
+
+    @Test
+    fun oneProfileTravelsAsOneFile() {
+        val ids = seed()
+        var db = Db.get(ctx)
+        val id = ids[2]
+        db.setTzOn(id, true)
+        db.setTz(id, "Asia/Tokyo")
+        db.setFpOn(id, true)
+        db.setDesktop(id, true)
+        val seedNo = db.profile(id)!!.fpSeed
+        db.addBookmark(id, "Kotak masuk", "https://mail.example/")
+        db.addBookmark(0, "Bersama", "https://shared.example/")
+        db.saveTabs(id, listOf(SavedTab("https://a.example/", "A", true), SavedTab("https://b.example/x", "B")), 1)
+
+        val files = listOf("", "s3cret").associateWith { pw ->
+            val out = ByteArrayOutputStream()
+            val s = Backup.exportProfile(ctx, id, out, pw)
+            assertEquals(1, s.profiles)
+            assertEquals(cookiesPerProfile, s.cookies)
+            out.toByteArray()
+        }
+        try {
+            Backup.exportProfile(ctx, 987654L, ByteArrayOutputStream(), "")
+            fail("a profile that is gone cannot be exported")
+        } catch (_: IllegalArgumentException) {
+        }
+        // Nothing of the other profiles, and none of the shared bookmarks, is in the file.
+        val text = java.util.zip.GZIPInputStream(ByteArrayInputStream(files[""]!!)).readBytes().toString(Charsets.UTF_8)
+        for (other in listOf("Akun 2", "user2", "p2-v", "shared.example", "home4.example")) assertFalse("the file carries '$other'", text.contains(other))
+        assertTrue(text.contains("Akun 3") && text.contains("p3-v"))
+        assertEquals("LCB2", String(files["s3cret"]!!, 0, 4))
+
+        for ((pw, bytes) in files) {
+            assertEquals(Backup.Kind.JSON_ONLY, Backup.kind(stream(bytes), pw))
+            assertEquals(1, Backup.verify(stream(bytes), pw))
+            wipe()
+            db = Db.get(ctx)
+            // The phone it goes to has profiles of its own, which stay as they are.
+            val mine = db.insert("Sudah ada", "socks5://me:pw@1.2.3.4:1")
+            if (pw.isNotEmpty()) {
+                try {
+                    import(bytes, "S3cret")
+                    fail("wrong password")
+                } catch (_: Backup.WrongPassword) {
+                }
+            }
+            // A file cut off anywhere is refused whole.
+            for (cut in 0 until bytes.size step maxOf(1, bytes.size / 80)) {
+                try {
+                    import(bytes.copyOf(cut), pw)
+                    fail("a file cut at $cut of ${bytes.size} was accepted")
+                } catch (_: Exception) {
+                }
+                assertEquals(1L, db.count())
+            }
+            assertEquals(1, import(bytes, pw))
+            assertEquals(2L, db.count())
+            assertEquals("Sudah ada", db.profile(mine)!!.name)
+            val got = db.profile(db.lastId())!!
+            assertEquals("Akun 3 é", got.name)
+            assertEquals("socks5://user3:p%40ss3@10.0.0.3:1080", got.proxy)
+            assertFalse(got.proxyOn)
+            assertTrue(got.tzOn && got.fpOn && got.desktop)
+            assertEquals("Asia/Tokyo", got.tz)
+            assertEquals("the profile must look like the same device on the other phone", seedNo, got.fpSeed)
+            assertEquals("https://home3.example/", got.home)
+            val jar = db.jar(got.id)!!
+            assertTrue("cookies wait to be written into WebView", jar.second)
+            assertEquals(cookiesFor(3).map(::describe), CookieText.fromJson(jar.first).map(::describe))
+            assertEquals(listOf("https://mail.example/"), db.ownBookmarks(got.id).map { it.url })
+            assertTrue(db.ownBookmarks(0).isEmpty())
+            val (tabs, active) = db.tabs(got.id)
+            assertEquals(listOf("https://a.example/|A|true", "https://b.example/x|B|false"), tabs.map { "${it.url}|${it.title}|${it.desktop}" })
+            assertEquals(1, active)
+        }
+
+        // A file is not trusted: only web pages come back as tabs, their number is capped, and
+        // a file built to nest without end is refused instead of exhausting the stack.
+        wipe()
+        db = Db.get(ctx)
+        val hostile = gz("""{"format":"prisma-backup","version":2,"profiles":[{"name":"X","proxy":"","tabs":[{"url":"javascript:alert(1)"},
+            {"url":"file:///data/data/app.lite.container/databases/lite.db"},{"url":"intent://x#Intent;end"},{"url":"content://app.lite.container.files/x"},
+            7,null,{"url":12},{"url":"HTTPS://ok.example/","active":true,"desktop":"yes"}]}]}""")
+        assertEquals(1, import(hostile, ""))
+        assertEquals(listOf("HTTPS://ok.example/"), db.tabs(db.lastId()).first.map { it.url })
+        val many = gz("""{"format":"prisma-backup","profiles":[{"name":"Y","tabs":[""" + (0 until 5000).joinToString(",") { """{"url":"https://t$it.example/"}""" } + "]}]}")
+        assertEquals(1, import(many, ""))
+        assertEquals(100, db.tabs(db.lastId()).first.size)
+        val before = db.count()
+        for (deep in listOf("[".repeat(200_000), "{\"a\":".repeat(200_000), "[".repeat(40) + "]".repeat(40))) {
+            try {
+                import(gz("""{"format":"prisma-backup","profiles":[$deep"""), "")
+                fail("endless nesting was accepted")
+            } catch (_: Exception) {
+            }
+            assertEquals(before, db.count())
+        }
+        // Whole-app backups carry the tabs too.
+        val tabbed = db.insert("Tab", "")
+        db.saveTabs(tabbed, listOf(SavedTab("https://one.example/", "1"), SavedTab("https://two.example/", "2", true)), 0)
+        val whole = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        assertEquals(db.count().toInt(), Backup.verify(stream(whole), ""))
+        wipe()
+        db = Db.get(ctx)
+        import(whole, "")
+        assertEquals(listOf("https://one.example/|false", "https://two.example/|true"), db.tabs(db.lastId()).first.map { "${it.url}|${it.desktop}" })
+    }
+
+    @Test
+    fun scheduledBackupsRotateAndNeverLeaveHalfAFile() {
+        clearAuto()
+        val hour = 3_600_000L
+        val day = 24 * hour
+        val dir = File(ctx.cacheDir, "auto").apply { deleteRecursively(); mkdirs() }
+        val folder = Monkey.DirFolder(dir)
+        // Things already in the folder that are not this install's to remove.
+        val foreign = mapOf("catatan.txt" to "x", "prisma-backup.lcb" to "manual", "prisma-otomatis-20200101-000000.lcb" to "from before a reinstall")
+        foreign.forEach { (n, c) -> File(dir, n).writeText(c) }
+        fun ours() = dir.list()!!.filter { Monkey.AUTO_NAME.matches(it) && it !in foreign }.sorted()
+        fun untouched() = foreign.forEach { (n, c) -> assertEquals("$n was touched", c, File(dir, n).readText()) }
+        fun check(n: Int) {
+            for (f in ours()) assertEquals("$f is not a whole backup", n, Backup.verify(stream(File(dir, f).readBytes()), "pw"))
+            untouched()
+        }
+        var now = 1_800_000_000_000L
+        fun run(force: Boolean = false, abort: () -> Boolean = { false }) = AutoBackup.run(ctx, force, folder, now, abort)
+
+        assertTrue("switched off", run() is AutoBackup.Result.NotDue)
+        AutoBackup.setTree(ctx, "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FPrisma")
+        assertEquals("Download/Prisma", AutoBackup.folderLabel(AutoBackup.settings(ctx).tree))
+        AutoBackup.folderLabel("not a folder")
+        AutoBackup.save(ctx, true, 1, 3, "pw", now)
+        assertTrue("an empty app must not write backups", run() is AutoBackup.Result.NotDue)
+        assertTrue(ours().isEmpty())
+        seed()
+        val first = run()
+        assertTrue(first.toString(), first is AutoBackup.Result.Done)
+        assertEquals(1, ours().size)
+        check(profiles)
+        now += hour
+        assertTrue("an hour later nothing is due", run() is AutoBackup.Result.NotDue)
+        repeat(10) {
+            now += day
+            assertTrue(run() is AutoBackup.Result.Done)
+            assertTrue("kept ${ours().size}", ours().size <= 3)
+        }
+        assertEquals(3, ours().size)
+        check(profiles)
+        val kept = ours()
+
+        // A profile is open: wait.
+        now += day
+        BrowserActivity.open.set(1)
+        assertTrue(run() is AutoBackup.Result.Later)
+        BrowserActivity.open.set(0)
+        assertEquals(kept, ours())
+
+        // The disk fills up at any point of the file: no half file, the good ones stay.
+        val size = File(dir, kept.last()).length()
+        for (limit in listOf(0L, 1L, 27L, 28L, 100L, 5000L, size / 2, size * 9 / 10)) {
+            folder.failAfter = limit
+            val r = run()
+            assertTrue("disk full after $limit bytes: $r", r is AutoBackup.Result.Failed)
+            assertEquals(kept, ours())
+            assertTrue(AutoBackup.settings(ctx).lastError.isNotEmpty())
+            assertTrue("a failure is not retried at once", run() is AutoBackup.Result.NotDue)
+            now += 2 * hour
+        }
+        folder.failAfter = -1
+        // The file reads back damaged, or the folder is gone.
+        folder.corruptRead = true
+        assertTrue(run() is AutoBackup.Result.Failed)
+        assertEquals(kept, ours())
+        folder.corruptRead = false
+        now += 2 * hour
+        folder.failCreate = true
+        assertTrue(run() is AutoBackup.Result.Failed)
+        folder.failCreate = false
+        now += 2 * hour
+        // Told to stop halfway (the system took the time back).
+        var asked = 0
+        assertTrue(run(abort = { ++asked > 3 }) is AutoBackup.Result.Later)
+        assertEquals(kept, ours())
+        // The half file could not even be removed: it is noted and removed by the next run.
+        folder.failAfter = 100
+        folder.failDelete = true
+        assertTrue(run() is AutoBackup.Result.Failed)
+        assertEquals(4, ours().size)
+        folder.failAfter = -1
+        folder.failDelete = false
+        now += 2 * hour
+        val after = run()
+        assertTrue(after.toString(), after is AutoBackup.Result.Done)
+        assertEquals("", AutoBackup.settings(ctx).lastError)
+        assertEquals(3, ours().size)
+        check(profiles)
+        // The app was killed while writing.
+        File(dir, "prisma-otomatis-20991231-235959.lcb").writeText("half")
+        ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().putString("pending", "prisma-otomatis-20991231-235959.lcb").commit()
+        now += day
+        assertTrue(run() is AutoBackup.Result.Done)
+        assertFalse(File(dir, "prisma-otomatis-20991231-235959.lcb").exists())
+        check(profiles)
+        // Old backups cannot be removed for a while: nothing is lost, and they go once they can.
+        folder.failDelete = true
+        repeat(2) {
+            now += day
+            assertTrue(run() is AutoBackup.Result.Done)
+        }
+        assertEquals(5, ours().size)
+        folder.failDelete = false
+        now += day
+        assertTrue(run() is AutoBackup.Result.Done)
+        assertEquals(3, ours().size)
+        // The clock is set back a year: a backup is still made, and it is not the one thrown away.
+        now -= 400 * day
+        val back = run() as AutoBackup.Result.Done
+        assertTrue(File(dir, back.file).exists())
+        assertEquals(3, ours().size)
+        check(profiles)
+        // The user deletes backups by hand: the next run carries on.
+        ours().forEach { File(dir, it).delete() }
+        now += day
+        assertTrue(run() is AutoBackup.Result.Done)
+        assertEquals(1, ours().size)
+        // Two at the same moment: never two writers, never a failure.
+        val results = java.util.Collections.synchronizedList(ArrayList<AutoBackup.Result>())
+        val go = java.util.concurrent.CountDownLatch(1)
+        val both = (0 until 2).map { kotlin.concurrent.thread { go.await(); results.add(AutoBackup.run(ctx, true, folder, now + 5000)) } }
+        go.countDown()
+        both.forEach { it.join() }
+        assertTrue(results.toString(), results.any { it is AutoBackup.Result.Done } && results.none { it is AutoBackup.Result.Failed })
+        check(profiles)
+        // The same second twice gives two names.
+        assertEquals("prisma-otomatis-x", AutoBackup.freeName(emptyList(), now).take(16) + "x")
+        val n1 = AutoBackup.freeName(emptyList(), now)
+        val n2 = AutoBackup.freeName(listOf(n1), now)
+        val n3 = AutoBackup.freeName(listOf(n1, n2), now)
+        assertTrue(setOf(n1, n2, n3).size == 3 && listOf(n1, n2, n3).all { Monkey.AUTO_NAME.matches(it) })
+
+        // The system job follows the switch.
+        val jobs = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler
+        assertEquals(1, jobs.allPendingJobs.size)
+        assertTrue(jobs.allPendingJobs[0].isPeriodic && jobs.allPendingJobs[0].isPersisted)
+        AutoBackup.save(ctx, false, 7, 14, "", now)
+        assertEquals(0, jobs.allPendingJobs.size)
+        assertTrue(run() is AutoBackup.Result.NotDue)
+        assertEquals(listOf(7, 14), AutoBackup.settings(ctx).let { listOf(it.days, it.keep) })
+
+        // A warning once backups have been failing for longer than they should take, at most once a day.
+        clearAuto()
+        AutoBackup.setTree(ctx, "content://x/tree/primary%3AP")
+        AutoBackup.save(ctx, true, 1, 3, "", now)
+        assertNull(AutoBackup.warning(ctx, now + 10 * day))
+        folder.failCreate = true
+        now += day
+        assertTrue(run() is AutoBackup.Result.Failed)
+        assertNull("too early to worry", AutoBackup.warning(ctx, now))
+        now += 2 * day
+        assertTrue(AutoBackup.warning(ctx, now)!!.contains("Belum ada cadangan"))
+        assertNull(AutoBackup.warning(ctx, now + hour))
+        assertTrue(AutoBackup.warning(ctx, now + day + hour) != null)
+        dir.deleteRecursively()
+        clearAuto()
+    }
 }

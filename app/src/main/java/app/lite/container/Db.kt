@@ -517,19 +517,29 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
      */
     fun jar(pid: Long): Pair<String, Boolean>? {
         val arg = arrayOf(pid.toString())
-        val (length, pending) = readableDatabase.rawQuery("SELECT length(json), pending FROM jar WHERE pid = ?", arg).use {
-            if (!it.moveToFirst()) return null
-            it.getLong(0) to (it.getInt(1) != 0)
-        }
-        val json = StringBuilder(minOf(length, Int.MAX_VALUE.toLong()).toInt())
-        var at = 1L
-        while (at <= length) {
-            readableDatabase.rawQuery("SELECT substr(json, $at, $JAR_CHUNK) FROM jar WHERE pid = ?", arg).use {
-                if (it.moveToFirst()) json.append(it.getString(0))
+        // The text is read in pieces. They must all come from the same version of the row: another
+        // thread replacing or deleting it in between (a backup runs while the app is in use) would
+        // otherwise give half of one jar and half of another.
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val (length, pending) = db.rawQuery("SELECT length(json), pending FROM jar WHERE pid = ?", arg).use {
+                if (!it.moveToFirst()) return null
+                it.getLong(0) to (it.getInt(1) != 0)
             }
-            at += JAR_CHUNK
+            val json = StringBuilder(minOf(length, Int.MAX_VALUE.toLong()).toInt())
+            var at = 1L
+            while (at <= length) {
+                db.rawQuery("SELECT substr(json, $at, $JAR_CHUNK) FROM jar WHERE pid = ?", arg).use {
+                    if (it.moveToFirst()) json.append(it.getString(0))
+                }
+                at += JAR_CHUNK
+            }
+            db.setTransactionSuccessful()
+            return json.toString() to pending
+        } finally {
+            db.endTransaction()
         }
-        return json.toString() to pending
     }
 
     fun setJar(pid: Long, json: String, pending: Boolean) {

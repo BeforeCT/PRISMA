@@ -32,6 +32,9 @@ class MainActivity : Activity() {
     private lateinit var empty: View
     private var filter = ""
     private var pendingPassword = ""
+    /** The profile being exported on its own while the file picker is open. */
+    private var pendingProfile = 0L
+    private var autoSheet: Sheet? = null
     private val ui = Handler(Looper.getMainLooper())
     /** Proxy switches flipped since the cursor was last loaded. */
     private val toggled = HashMap<Long, Boolean>()
@@ -124,6 +127,7 @@ class MainActivity : Activity() {
         // The password typed for an export is needed again when the file picker returns, even if
         // Android closed this screen in between. Without it the backup would be written unencrypted.
         pendingPassword = state?.getString(STATE_PASSWORD).orEmpty()
+        pendingProfile = state?.getLong(STATE_PROFILE) ?: 0L
 
         val list = ListView(this).apply {
             adapter = this@MainActivity.adapter
@@ -150,7 +154,7 @@ class MainActivity : Activity() {
         bar = glassBar(
             barItem(Glyph.Plus, "Baru") { edit(null) },
             barItem(Glyph.List, "Massal") { bulkAdd() },
-            barItem(Glyph.Upload, "Ekspor") { exportBackup() },
+            barItem(Glyph.Upload, "Ekspor") { exportMenu() },
             barItem(Glyph.Download, "Impor") { pickImport() },
         )
         pickBar = glassBar(
@@ -187,11 +191,14 @@ class MainActivity : Activity() {
                     toast("Laporan disalin")
                 }.cancel("Tutup").show()
         }
+        AutoBackup.warning(this)?.let { notice("Cadangan otomatis tidak berjalan", it) }
     }
 
     override fun onResume() {
         super.onResume()
         reload()
+        // Phones that never run background jobs still get their backup when the app is opened.
+        AutoBackup.kick(this)
     }
 
     override fun onDestroy() {
@@ -202,6 +209,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString(STATE_PASSWORD, pendingPassword)
+        out.putLong(STATE_PROFILE, pendingProfile)
     }
 
     @Deprecated("Deprecated in Java")
@@ -340,6 +348,7 @@ class MainActivity : Activity() {
             Choice("Buka") { open(id) },
             Choice("Edit") { edit(id) },
             Choice("Cookie") { startActivity(Intent(this, CookiesActivity::class.java).putExtra("id", id)) },
+            Choice("Ekspor profil ini") { exportOne(id) },
             Choice("Pilih banyak") { startPicking(id) },
             Choice("Duplikat beserta cookie") {
                 // If the profile was closed a moment ago its cookie snapshot may still be on its way; copy it once it is whole.
@@ -504,11 +513,91 @@ class MainActivity : Activity() {
             }.cancel().show()
     }
 
-    private fun askPassword(title: String, hint: String, action: String, then: (String) -> Unit) {
+    private fun askPassword(
+        title: String, hint: String, action: String,
+        message: String = "Cadangan berisi sandi proxy dan cookie login semua profil. Siapa pun yang memegang file ini bisa masuk ke akun-akun tersebut.",
+        then: (String) -> Unit,
+    ) {
         val pw = field(hint).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-        Sheet(this, title, "Cadangan berisi sandi proxy dan cookie login semua profil. Siapa pun yang memegang file ini bisa masuk ke akun-akun tersebut.")
+        Sheet(this, title, message)
             .add(caption("Sandi"), 0).add(pw, 0)
             .action(action) { then(pw.text.toString()) }.cancel().show()
+    }
+
+    private fun exportMenu() = actionSheet("Ekspor", null, listOf(
+        Choice("Ekspor sekarang") { exportBackup() },
+        Choice("Cadangan otomatis") { autoBackup() },
+    ))
+
+    /** One profile as a file of its own, to hand an account to another phone or person. */
+    private fun exportOne(id: Long) {
+        val p = db.profile(id) ?: return
+        askPassword(
+            "Ekspor ${p.name}", "Kosongkan untuk tanpa enkripsi", "Pilih lokasi simpan",
+            "Berkas ini berisi proxy, cookie login, bookmark, tab, dan sidik jari profil ini. Siapa pun yang memegangnya bisa masuk ke akun tersebut.",
+        ) { pw ->
+            pendingPassword = pw
+            pendingProfile = id
+            val safe = p.name.replace(Regex("[^A-Za-z0-9 _-]"), "_").trim().take(40).ifEmpty { "profil" }
+            pick(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "prisma-profil-$safe.lcb"),
+                REQ_EXPORT_ONE
+            )
+        }
+    }
+
+    /** Settings of the scheduled backup. Every change is stored at once, so nothing is lost when the folder picker takes over the screen. */
+    private fun autoBackup() {
+        val s = AutoBackup.settings(this)
+        var days = s.days
+        var keep = s.keep
+        val (onRow, on) = toggleRow("Cadangkan otomatis", s.on)
+        val pw = field("Kosongkan untuk tanpa enkripsi", s.password).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        fun note(t: String) = text(t, Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
+        /** Stores the sheet; a schedule without a folder stays off. Returns whether it is on. */
+        fun store(): Boolean {
+            val want = on.isOn && AutoBackup.settings(this).tree.isNotEmpty()
+            AutoBackup.save(this, want, days, keep, pw.text.toString())
+            return want
+        }
+        val status = when {
+            s.tree.isEmpty() -> "Belum ada folder. Pilih folder dulu, misalnya di kartu SD atau folder yang disinkronkan ke awan."
+            s.lastError.isNotEmpty() -> "Percobaan terakhir gagal (${AutoBackup.date(s.lastErrorAt)}): ${s.lastError}"
+            s.lastOk != 0L -> "Cadangan terakhir: ${AutoBackup.date(s.lastOk)}."
+            else -> "Belum ada cadangan otomatis."
+        }
+        val sheet = Sheet(this, "Cadangan otomatis", "Seluruh profil dicadangkan ke folder pilihan Anda tanpa perlu diingat. Dijalankan saat tidak ada profil yang terbuka.")
+            .add(onRow)
+            .add(caption("Folder"), 12)
+            .add(text(if (s.tree.isEmpty()) "Belum dipilih" else AutoBackup.folderLabel(s.tree), Type.Body).apply { setPadding(dp(4), dp(2), dp(4), dp(2)) }, 0)
+            .add(button("Pilih folder", filled = false) {
+                store()
+                pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(TREE_FLAGS), REQ_TREE)
+            }, 4)
+            .add(caption("Seberapa sering"), 12)
+            .add(segmented(listOf("Tiap hari", "Tiap 3 hari", "Tiap minggu"), AutoBackup.DAYS.indexOf(days).coerceAtLeast(0)) { days = AutoBackup.DAYS[it] }, 0)
+            .add(caption("Cadangan yang disimpan"), 12)
+            .add(segmented(AutoBackup.KEEP.map { "$it terakhir" }, AutoBackup.KEEP.indexOf(keep).coerceAtLeast(0)) { keep = AutoBackup.KEEP[it] }, 0)
+            .add(caption("Sandi"), 12).add(pw, 0)
+            .add(note("Sandi disimpan di aplikasi ini supaya cadangan bisa dibuat tanpa bertanya. Tanpa sandi, siapa pun yang bisa membuka folder itu bisa masuk ke semua akun."))
+            .add(note(status), 10)
+        sheet.action("Simpan") {
+            val wanted = on.isOn
+            if (wanted && !store()) notice("Pilih folder dulu", "Cadangan otomatis belum dinyalakan karena belum ada folder tujuannya.")
+            else if (!wanted) store()
+        }.action("Cadangkan sekarang", filled = false) {
+            store()
+            runJob("Mencadangkan") {
+                when (val r = AutoBackup.run(this, force = true)) {
+                    is AutoBackup.Result.Done -> "Cadangan tersimpan" to "${r.summary.profiles} profil · ${r.summary.cookies} cookie · ${r.summary.files} berkas data situs (${mb(r.summary.bytes)}).\n\n${r.file}"
+                    is AutoBackup.Result.Failed -> "Gagal" to r.message
+                    AutoBackup.Result.Busy -> "Sedang berjalan" to "Cadangan lain sedang ditulis. Coba lagi sebentar lagi."
+                    else -> "Belum dicadangkan" to "Tutup profil yang masih terbuka, lalu coba lagi."
+                }
+            }
+        }.cancel().show()
+        autoSheet = sheet
     }
 
     private fun exportBackup() = askPassword("Ekspor cadangan", "Kosongkan untuk tanpa enkripsi", "Pilih lokasi simpan") { pw ->
@@ -551,6 +640,35 @@ class MainActivity : Activity() {
                 "Ekspor selesai" to "${s.profiles} profil · ${s.cookies} cookie · ${s.files} berkas data situs (${mb(s.bytes)}).\n\n" +
                     if (s.cookies == 0 && s.files == 0) "Belum ada data sesi yang tersimpan. Buka dan tutup profil yang sudah login, lalu ekspor lagi."
                     else "Di perangkat baru pilih Impor, lalu “Pulihkan semuanya”."
+            }
+            REQ_EXPORT_ONE -> {
+                val id = pendingProfile
+                runJob("Mengekspor") { _ ->
+                    val s = try {
+                        contentResolver.openOutputStream(uri, "wt")!!.use { Backup.exportProfile(this, id, it, pendingPassword) }
+                    } catch (e: Exception) {
+                        try {
+                            android.provider.DocumentsContract.deleteDocument(contentResolver, uri)
+                        } catch (_: Exception) {
+                        }
+                        throw e
+                    }
+                    "Ekspor selesai" to "Profil ini dengan ${s.cookies} cookie sudah disimpan.\n\nDi ponsel tujuan pilih Impor. Data situs selain cookie (misalnya localStorage) tidak ikut; untuk itu pakai cadangan penuh." +
+                        if (s.cookies == 0) "\n\nBelum ada cookie yang tersimpan untuk profil ini. Buka dan tutup profilnya setelah login, lalu ekspor lagi." else ""
+                }
+            }
+            REQ_TREE -> {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    notice("Folder tidak bisa dipakai", "Aplikasi Files di perangkat ini tidak memberi izin tetap ke folder itu. Pilih folder lain.")
+                    return
+                }
+                AutoBackup.setTree(this, uri.toString())
+                AutoBackup.schedule(this)
+                // Show the sheet again with the folder in it.
+                autoSheet?.dismiss()
+                autoBackup()
             }
             REQ_IMPORT -> {
                 val encrypted = try {
@@ -656,7 +774,11 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11
+        private const val REQ_EXPORT_ONE = 12
+        private const val REQ_TREE = 13
+        private const val TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         private const val STATE_PASSWORD = "export-password"
+        private const val STATE_PROFILE = "export-profile"
         /** Stored WebView profiles deleted per pass of the main thread. */
         private const val TRASH_SLICE = 8
     }
