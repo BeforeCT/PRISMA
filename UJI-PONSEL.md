@@ -11,6 +11,8 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 1. Pasang APK menimpa versi lama. Profil lama harus masih ada.
 2. Buka satu profil dengan proxy, kunjungi `https://api.ipify.org`. IP yang tampil harus IP proxy.
 3. Matikan proxy lewat menu, muat ulang. IP berubah ke IP asli. Nyalakan lagi.
+4. Dengan proxy menyala, buka `https://browserleaks.com/webrtc`. Halaman harus menyatakan WebRTC tidak tersedia dan tidak menampilkan IP asli perangkat. Kalau IP asli muncul, laporkan beserta versi WebView.
+5. Tahan sebuah tautan, pilih **Buka di tab baru**. Tab baru memuat halaman itu.
 
 ## 2. Buat massal
 
@@ -19,6 +21,9 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 3. Cari "Profil 999". Hasil muncul segera.
 4. Buka Profil 999. Halaman awalnya x.com.
 5. Ulangi dengan 1000 profil dan 5 baris proxy. Buka dua profil berbeda, cek IP masing-masing.
+
+6. Ketuk tombol centang di kanan atas, cari "Profil 99", **Pilih semua**, **Hapus**. Hanya profil yang tampil di pencarian yang terhapus. Catat berapa detik.
+7. Buka tiga profil sebentar lalu tutup. **Pilih semua** tanpa pencarian, **Hapus**. Daftar kosong, aplikasi tidak macet. Tutup dan buka lagi aplikasinya; tidak boleh crash.
 
 ## 3. Memori dan proses WebView
 
@@ -58,6 +63,8 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 4. Perbarui "Android System WebView" dari Play Store saat satu profil terbuka, lalu kembali ke Prisma.
 5. Setelan > Opsi pengembang > "Jangan simpan aktivitas" dinyalakan, lalu ulangi bagian 1 dan 3.
 6. Mode hemat baterai menyala, biarkan profil di latar 10 menit, kembali.
+7. Dengan "Jangan simpan aktivitas" menyala: **Ekspor** dengan sandi, pilih lokasi, lalu impor berkasnya. Berkas harus meminta sandi (artinya terenkripsi).
+8. Di layar cookie semua situs pada profil yang sudah lama dipakai, ketuk **Salin**. Hasilnya tersalin atau muncul pesan "Terlalu besar untuk disalin"; aplikasi tidak boleh tertutup.
 
 ## Yang perlu dilaporkan
 

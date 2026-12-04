@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.7.4 (`versionCode 13`), APK arm64 sekitar 1,6 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.8.0 (`versionCode 14`), APK arm64 sekitar 1,65 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -96,6 +96,29 @@ Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
 
 `gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
 
+## Perubahan 0.8.0
+
+Fitur: hapus banyak profil (mode pilih di `MainActivity`, `Db.deleteMany` dalam satu transaksi, `Db.ids` untuk "Pilih semua" yang mengikuti pencarian).
+
+Bug yang ditemukan lewat pembacaan seluruh kode dan ditutup:
+
+- Sandi ekspor hilang kalau Android menutup layar utama saat pemilih berkas terbuka, sehingga cadangan ditulis tanpa enkripsi. Sandi kini ikut `onSaveInstanceState`.
+- "Buka di tab baru" memuat alamat apa pun (`file:`, `content:`, `javascript:`). Kini hanya `http`, `https`, dan `about:blank` (`Web.loadable`), dan `allowFileAccess`/`allowContentAccess` dimatikan.
+- WebRTC membocorkan IP asli di profil ber-proxy. `Web.RTC_GUARD_JS` disuntikkan sebelum skrip halaman dan menghapus konstruktor WebRTC, termasuk di iframe se-asal. Ini menutup jalur yang dipakai halaman uji kebocoran dan pelacak umum; halaman yang sengaja dibuat untuk mengakalinya belum tentu tertahan, dan hasilnya di WebView nyata belum diuji.
+- Menyalin cookie di atas batas papan klip (sekitar 1 MB) menutup aplikasi. Kini ditolak dengan pesan di atas 400.000 karakter.
+- Berkas cookie kosong dilaporkan "Tersimpan" kalau layar cookie ditutup sistem saat pemilih berkas terbuka. Kini berkas kosong dihapus dan pengguna diminta mengulang.
+- Tidak ada aplikasi pemilih berkas: `ActivityNotFoundException` kini ditangkap.
+- Pustaka inti tidak termuat (APK untuk arsitektur lain): layar memanggil `Native`, yang mengubah `LinkageError` menjadi pesan.
+- Runtime Tokio yang gagal dibuat tidak lagi `panic` (dengan `panic = "abort"` itu menutup aplikasi); `start` dan `check` mengembalikan galat.
+- Nama profil baru berulang setelah ada profil yang dihapus. Penomoran kini memakai id tertinggi (`Db.lastId`).
+- `Db.insert` memakai `insertOrThrow`; gagal menyimpan ditampilkan sebagai pesan.
+- Batas 100 tab per profil dan 200 baris di lembar bookmark dan unduhan.
+- Ekspor yang gagal menghapus berkas setengah jadinya. Pencarian profil kini meng-escape `\`.
+- Pembacaan cookie bertahap dibatalkan saat profilnya dihapus. `Downloads.finish` disinkronkan. Teks lokasi unduhan benar di Android 8 dan 9.
+- Antrean penghapusan data WebView dikerjakan 8 profil per giliran, dan profil yang tidak pernah dibuka langsung dicoret.
+
+Catatan kejadian: saat mengerjakan 0.8.0, mesin kerja diganti dan beberapa berkas di folder kerja kembali ke isi lama (ditambal byte nol) atau terpotong. Berkas dipulihkan dari repositori lalu perubahan diterapkan ulang. Karena itu repositori didorong setiap kali ada perubahan yang lulus uji, bukan hanya saat rilis.
+
 ## Status verifikasi
 
 Lulus di host (jalankan `sh test.sh`): Rust 8 + 2 fuzz, `BackupTest` 19, `CookieFlowTest` 8, `DownloadTest` 7, `OldAndroidTest` 6 (dua uji di tiga versi Android), `ScreensTest` 8, `StressTest` 7.
@@ -179,6 +202,8 @@ Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama penge
 10. Laporkan terpisah mana yang lulus di host dan mana yang belum dicoba di ponsel.
 
 ### Alat di `tools/`
+
+- `rtc_guard_test.js`: menjalankan `Web.RTC_GUARD_JS` (diambil dari `Db.kt`) di Node terhadap halaman tiruan. Dipanggil `test.sh` kalau `node` ada.
 
 - `socks5_test_server.py PORT USER PASS`: server SOCKS5 dengan autentikasi, mencetak satu baris per koneksi. Dipakai untuk memastikan lalu lintas profil benar-benar lewat proxy.
 - `emulator_seed.py FILE.sql`: membuat SQL berisi 1000 profil untuk uji kelancaran daftar.
