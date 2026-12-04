@@ -17,6 +17,7 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 7. Di profil yang sama buka beberapa situs yang biasa dipakai (login, kalender, obrolan). Catat kalau ada halaman yang rusak atau jamnya aneh; matikan sakelarnya dan bandingkan.
 8. Masih di `https://browserleaks.com/javascript`, ketuk tombol **iframe.contentWindow** di bagian atas. System Time harus tetap zona proxy. Di 0.9.0 langkah ini menampilkan `GMT+0700`.
 9. Buat dua profil dengan **Sidik jari acak** menyala dan satu profil dengan sakelar mati. Di ketiganya buka `https://browserleaks.com/canvas` dan catat nilai "Signature" (hash). Yang diharapkan: ketiga nilai berbeda; menutup lalu membuka lagi profil yang sama memberi nilai yang sama. Ulangi di `https://browserleaks.com/webgl` (bagian hash gambar) dan `https://audiofingerprint.openwpm.com`.
+   Sudah terlihat di ponsel pemilik pada 0.10.0: dengan sakelar mati Signature sama dengan ribuan pengguna lain, dengan sakelar menyala Signature unik. Yang belum dicek: dua profil menyala saling berbeda, dan profil yang sama tetap sama setelah dibuka lagi.
 10. Di profil dengan sidik jari acak, buka situs yang memakai canvas sungguhan (peta, editor gambar, gim ringan, pemindai QR). Catat kalau ada yang tampil rusak atau lambat.
 
 ## 2. Buat massal
@@ -29,6 +30,8 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 
 6. Ketuk tombol centang di kanan atas, cari "Profil 99", **Pilih semua**, **Hapus**. Hanya profil yang tampil di pencarian yang terhapus. Catat berapa detik.
 7. Buka tiga profil sebentar lalu tutup. **Pilih semua** tanpa pencarian, **Hapus**. Daftar kosong, aplikasi tidak macet. Tutup dan buka lagi aplikasinya; tidak boleh crash.
+
+8. Buka dua tab di satu profil. Di tab pertama pilih **Mode desktop** dari menu ⋮. Pindah ke tab kedua: tampilannya tetap seluler dan menunya menawarkan "Mode desktop", bukan "Kembali ke tampilan seluler". Tutup dan buka lagi profilnya: tiap tab kembali dengan modenya sendiri.
 
 ## 3. Memori dan proses WebView
 

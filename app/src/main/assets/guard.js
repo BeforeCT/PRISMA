@@ -275,7 +275,9 @@
      * Disturbs RGBA bytes `data` that show the rectangle (rx, ry, rw, rh) of a picture cw x ch.
      * Only the lowest bit of a few pixels changes, and only where the picture has detail (the
      * pixel differs from its neighbour): flat and transparent areas stay exactly as drawn.
-     * Doing it twice gives the same result as once.
+     * A solid pixel changes in one colour. A see-through one, such as the smoothed edge of
+     * text on an empty background, changes in its opacity, because a canvas does not keep
+     * small colour changes of such pixels. Doing it twice gives the same result as once.
      */
     var disturb = function (data, rx, ry, rw, rh, cw, ch, flipped) {
       if (!(rw > 0 && rh > 0 && cw > 0 && ch > 0) || data.length < rw * rh * 4) return;
@@ -283,9 +285,11 @@
       for (var k = 0; k < s.length; k += 4) {
         var x = s[k] - rx, y = s[k + 1] - ry;
         if (x < 0 || y < 0 || x >= rw - 1 || y >= rh) continue;
-        var i = ((flipped ? rh - 1 - y : y) * rw + x) * 4, c = s[k + 2];
-        if (data[i + 3] === 0 || data[i + c] === data[i + 4 + c]) continue;
-        data[i + c] = (data[i + c] & 254) | s[k + 3];
+        var i = ((flipped ? rh - 1 - y : y) * rw + x) * 4, c = s[k + 2], a = data[i + 3];
+        if (a === 0) continue;
+        if (data[i] === data[i + 4] && data[i + 1] === data[i + 5] && data[i + 2] === data[i + 6] && a === data[i + 7]) continue;
+        if (a === 255) data[i + c] = (data[i + c] & 254) | s[k + 3];
+        else data[i + 3] = ((a & 254) | s[k + 3]) || 1;
       }
     };
     /** Disturbs sound samples. `first` is the position of samples[0] in its channel. Silence stays silent. */

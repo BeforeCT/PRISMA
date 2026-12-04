@@ -82,7 +82,15 @@ class CanvasRenderingContext2D {
   }
   putImageData(d, dx, dy) {
     var dst = this.canvas._px, cw = this.canvas.width;
-    for (var y = 0; y < d.height; y++) for (var x = 0; x < d.width; x++) for (var c = 0; c < 4; c++) dst[((dy + y) * cw + dx + x) * 4 + c] = d.data[(y * d.width + x) * 4 + c];
+    for (var y = 0; y < d.height; y++) for (var x = 0; x < d.width; x++) {
+      // A real canvas stores colour multiplied by opacity, which loses small colour differences in see-through pixels.
+      var a = d.data[(y * d.width + x) * 4 + 3];
+      for (var c = 0; c < 4; c++) {
+        var v = d.data[(y * d.width + x) * 4 + c];
+        if (c < 3) v = a === 0 ? 0 : a === 255 ? v : Math.min(255, Math.round(Math.round(v * a / 255) * 255 / a));
+        dst[((dy + y) * cw + dx + x) * 4 + c] = v;
+      }
+    }
   }
   drawImage(src, dx, dy) { if (src._tainted) this.canvas._tainted = true; this.canvas._px.set(src._px); }
 }
@@ -206,6 +214,8 @@ const quiet = (f) => { try { f(); return true; } catch (e) { return false; } };
   const paint = `
     function detailed(c) { var p = c._px, s = 7; for (var i = 0; i < p.length; i++) { s = Math.imul(s, 1103515245) + 12345 | 0; p[i] = i % 4 === 3 ? 255 : (s >>> 16) & 255; } return c; }
     function flat(c) { var p = c._px; for (var i = 0; i < p.length; i += 4) { p[i] = 255; p[i + 1] = 128; p[i + 2] = 0; p[i + 3] = 255; } return c; }
+    // Text on an empty background: one colour, opacity fading at the edges of the letters. This is what fingerprinting pages draw.
+    function lettered(c) { var p = c._px, w = c.width; for (var i = 0; i < p.length; i += 4) { var x = (i / 4) % w, y = Math.floor(i / 4 / w); var a = (x % 12 < 6 && y % 10 > 2) ? ((x % 12 === 0 || x % 12 === 5) ? 96 + (y * 7) % 90 : 255) : 0; p[i] = 102; p[i + 1] = 0; p[i + 2] = 51; p[i + 3] = a; } return c; }
     function canvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
     var pic = detailed(canvas(240, 60));`;
   const make = (cfg) => { const w = page(cfg); w.__eval(paint); return w; };
@@ -232,6 +242,9 @@ const quiet = (f) => { try { f(); return true; } catch (e) { return false; } };
     same`));
   check('a flat picture is left exactly as drawn', a1.__eval('flat(canvas(64, 64)).toDataURL()') === plain.__eval('flat(canvas(64, 64)).toDataURL()'));
   check('an empty canvas is left empty', a1.__eval('canvas(300, 150).toDataURL()') === plain.__eval('canvas(300, 150).toDataURL()'));
+  const text = (w) => w.__eval('lettered(canvas(220, 30)).toDataURL()');
+  check('text on an empty background: same profile same, other profile other, differs from device', text(a1) === text(a2) && text(a1) !== text(b) && text(a1) !== text(plain) && text(b) !== text(plain));
+  check('text read through getImageData differs from the device too', a1.__eval("__hash(lettered(canvas(220, 30)).getContext('2d').getImageData(0, 0, 220, 30).data)") !== plain.__eval("__hash(lettered(canvas(220, 30)).getContext('2d').getImageData(0, 0, 220, 30).data)"));
   check('other sizes get their own noise', a1.__eval('detailed(canvas(50, 50)).toDataURL()') !== plain.__eval('detailed(canvas(50, 50)).toDataURL()'));
   check('a canvas the page may not read still refuses', !quiet(() => a1.__eval('var t = detailed(canvas(20, 20)); t._tainted = true; t.toDataURL()')));
   check('a huge canvas is exported as it is', quiet(() => a1.__eval('canvas(2500, 2000).toDataURL()')));

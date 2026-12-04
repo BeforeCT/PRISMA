@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.10.0 (`versionCode 16`), APK arm64 sekitar 1,66 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.10.1 (`versionCode 17`), APK arm64 sekitar 1,66 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -95,6 +95,15 @@ Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
 - Tema dasar di `values/` adalah `Theme.DeviceDefault.Light`; `DayNight` hanya ada sejak Android 10 dan dipakai lewat `values-v29/`.
 
 `gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
+
+## Perubahan 0.10.1
+
+Satu bug yang dilaporkan pemilik dari ponselnya pada 0.10.0, dan satu penguatan derau canvas:
+
+- **Mode desktop per tab.** Mode desktop tadinya milik profil; menu mengganti seluruh profil tetapi hanya memuat ulang tab di layar, sehingga tab lain tetap dengan tata letak lamanya sementara menu mengaku mode baru. Sekarang `Tab.desktop` dan `SavedTab.desktop` (skema 8, kolom `tabs.desktop`; tab yang sudah terbuka mewarisi mode profilnya saat migrasi). `Profile.desktop` menjadi mode awal tab baru. Tab yang dibuka halaman lewat jendela baru mewarisi mode tab pembukanya.
+- **Derau canvas juga mengenai teks di latar kosong.** Di 0.10.0 sebuah piksel hanya diubah kalau warnanya berbeda dari tetangganya. Tepi huruf yang dihaluskan di latar transparan berwarna sama dan hanya berbeda opasitasnya, jadi gambar yang hanya berisi teks di latar kosong tidak berubah. Ini ditemukan lewat uji baru di `tools/guard_test.js` (skrip 0.10.0 gagal di uji itu), bukan di ponsel: halaman canvas browserleaks juga menggambar bidang berwarna, dan di sana 0.10.0 sudah bekerja. Sekarang "berdetail" berarti berbeda di salah satu dari empat kanal; piksel padat diubah warnanya, piksel tembus pandang diubah opasitasnya, karena canvas menyimpan warna terkalikan opasitas dan perubahan warna kecil di piksel seperti itu hilang. Canvas tiruan di uji sekarang meniru kehilangan itu.
+- Terbukti di ponsel pemilik (0.10.0): celah bingkai tertutup, `iframe.contentWindow` menampilkan zona proxy (`sources/prisma-0100-iframe-ponsel.png`); dengan sidik jari acak menyala, Signature canvas di browserleaks berubah dari `8A8ED6B8…` (dimiliki 1.211 pengguna lain, sakelar mati, `sources/prisma-0100-canvas-ponsel.png`) menjadi `D8DA979A…` yang unik (`sources/prisma-0100-sidik-jari-b-ponsel.png`).
+- Belum terbukti di ponsel: Signature berbeda antara dua profil dan tetap sama saat profil dibuka lagi, derau WebGL dan audio, perubahan derau 0.10.1, dan mode desktop per tab.
 
 ## Perubahan 0.10.0
 
