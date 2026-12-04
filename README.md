@@ -1,42 +1,112 @@
-# Prisma
+<p align="center">
+  <img src="docs/logo.svg" width="112" height="112" alt="Logo Prisma">
+</p>
 
-Browser multi-profil untuk Android: satu aplikasi, banyak identitas. Tiap profil punya cookie, storage, dan proxy sendiri.
+<h1 align="center">Prisma</h1>
 
-ID paket Android (`app.lite.container`) berasal dari sebelum aplikasi bernama Prisma dan sengaja tidak diganti: Android menganggap ID paket yang berbeda sebagai aplikasi lain, sehingga pembaruan tidak bisa terpasang di atas versi lama dan semua profil pengguna hilang. Cadangan lama (format `litecontainer-backup`) juga tetap bisa dibaca. Ikonnya adalah ikon adaptif vektor: prisma berlapis tiga (satu lapis per identitas) di atas gradasi biru, dengan lapisan monokrom untuk ikon bertema Android 13+.
+<p align="center">
+  Browser multi-profil yang ringan untuk Android.<br>
+  Satu aplikasi, banyak identitas: tiap profil punya cookie, penyimpanan, dan proxy sendiri.
+</p>
 
-## Unduh
+<p align="center">
+  <a href="https://github.com/BeforeCT/PRISMA/releases"><img alt="Unduh" src="https://img.shields.io/badge/unduh-Releases-0A7BFF"></a>
+  <a href="https://github.com/BeforeCT/PRISMA/actions/workflows/build.yml"><img alt="Build" src="https://github.com/BeforeCT/PRISMA/actions/workflows/build.yml/badge.svg"></a>
+  <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
+  <img alt="Kotlin dan Rust" src="https://img.shields.io/badge/Kotlin%20%2B%20Rust-4B3FE0">
+  <a href="LICENSE"><img alt="Lisensi MIT" src="https://img.shields.io/badge/lisensi-MIT-lightgrey"></a>
+</p>
 
-APK resmi ada di halaman [Releases](https://github.com/BeforeCT/PRISMA/releases). Pilih `Prisma-<versi>-arm64.apk` untuk ponsel 64-bit (hampir semua ponsel sekarang), atau `Prisma-<versi>-universal.apk` kalau ragu. Butuh Android 8.0 atau lebih baru.
+<p align="center">
+  <img src="shots/light-1-profiles.png" width="190" alt="Daftar profil">
+  <img src="shots/dark-7-browser-chrome.png" width="190" alt="Browser dengan tab dan perisai proxy">
+  <img src="shots/light-4-cookies-site.png" width="190" alt="Editor cookie per situs">
+  <img src="shots/dark-11-bulk.png" width="190" alt="Buat profil massal">
+</p>
 
-## Cara kerja
+## Daftar isi
 
-- **Render:** WebView sistem Android dengan API multi-profile (`androidx.webkit`). Tiap profil adalah satu profil WebView bernama `p<id>`. WebView hanya dibuat saat profil dibuka dan dihancurkan saat ditutup, jadi jumlah profil yang tersimpan tidak menambah pemakaian memori.
-- **Tab:** satu profil bisa punya banyak tab yang berbagi cookie, storage, dan proxy. Tab yang tampil ditambah dua tab terakhir yang dipakai tetap hidup. Tab yang lebih lama hanya menyimpan alamatnya dan dimuat ulang saat dibuka lagi. Tautan yang meminta jendela baru dibuka sebagai tab.
-- **Bookmark:** ikon bintang di bilah alamat. Bookmark bisa dibagi ke semua profil atau disimpan untuk satu profil saja. Ketuk untuk membuka, tahan untuk membuka di tab baru. Bookmark ikut cadangan, dan bookmark milik profil terhapus bersama profilnya.
-- **Hapus banyak profil:** tombol centang di kanan atas daftar profil, atau tahan satu profil lalu pilih **Pilih banyak**. Ketuk profil untuk mencentangnya, atau **Pilih semua** untuk mencentang semua profil yang sedang tampil (mengikuti pencarian). **Hapus** meminta konfirmasi sekali lalu menghapus semuanya sekaligus beserta cookie, tab, dan bookmark-nya.
-- **WebRTC dimatikan di profil ber-proxy:** WebRTC mengirim data langsung dari perangkat tanpa lewat proxy, sehingga situs bisa membaca IP asli. Di profil yang proxynya menyala, halaman tidak diberi WebRTC. Akibatnya panggilan video dan suara di web tidak berfungsi di profil itu. Profil tanpa proxy tidak diubah.
-- **Zona waktu ikut proxy:** sakelar per profil (lembar edit dan Buat massal), mati secara bawaan. Saat profil dibuka, aplikasi menanyakan zona waktu IP keluar proxy lewat proxy itu sendiri, lalu halaman melihat jam zona tersebut (`Date` dan `Intl.DateTimeFormat`), bukan jam ponsel. Ini menghilangkan kejanggalan "IP satu negara, jam negara lain". Batasannya: web worker masih melihat jam ponsel, bahasa dan sidik jari perangkat tidak diubah, dan situs yang sengaja mencari penyamaran masih bisa menemukannya.
-- **Sidik jari acak:** sakelar per profil (lembar edit dan Buat massal), mati secara bawaan. Gambar canvas, piksel WebGL, dan data audio yang dibaca situs diberi derau sangat kecil yang khas untuk profil itu: berbeda antarprofil, tetapi sama setiap kali profil dibuka dan tetap sama setelah pindah ponsel lewat cadangan. Ini cara yang dipakai Brave. Batasannya: model GPU, ukuran layar, daftar font, dan jumlah inti CPU tidak diubah; web worker tidak tercakup; dan situs bisa mengetahui bahwa ada derau, walaupun tidak bisa menghapusnya. Ini bukan penyamaran tingkat mesin browser seperti Camoufox.
-- **Bingkai (iframe):** WebView tidak menjalankan skrip pelindung di bingkai kosong buatan halaman, sehingga halaman bisa membaca nilai asli dari sana. Sejak 0.10.0 pemblokir WebRTC, zona waktu, dan derau sidik jari juga diterapkan ke setiap bingkai se-asal pada saat bingkai itu dipasang.
-- **Buat massal:** isi jumlah profil, daftar proxy (boleh kosong untuk profil tanpa proxy), dan halaman awal untuk semua profil. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran. Halaman awal boleh ditulis tanpa `https://`, misalnya `x.com`.
-- **Unduhan:** berkas diambil oleh aplikasi sendiri lewat proxy profil dan dengan cookie profil, lalu disimpan ke `Download/Prisma`. Pengunduh bawaan Android tidak dipakai karena akan memakai IP asli perangkat. Kalau proxy profil tidak bisa dihubungi, unduhan gagal dan tidak beralih ke koneksi langsung. Tautan `blob:` (berkas yang dibuat halaman) dan `data:` juga ditangani. Daftar unduhan ada di menu ⋮.
-- **Tautan dan gambar:** tahan lama untuk membuka di tab baru, menyalin, mengunduh, atau membagikan.
-- **Cari di halaman**, **video layar penuh**, dan **bagikan halaman** ada di browser.
-- **Tab diingat:** tab yang terbuka saat profil ditutup dibuka lagi berikutnya. Hanya tab yang tampil yang langsung dimuat.
-- **Ketahanan:** kalau proses halaman WebView mati karena kehabisan memori, hanya tab yang dimuat ulang, bukan seluruh aplikasi. Kalau aplikasi sempat tertutup sendiri, pembukaan berikutnya menawarkan laporan galat untuk disalin. Laporan hanya disimpan di perangkat.
-- **Mode desktop:** per tab, dari menu ⋮ di browser; tiap tab mengingat modenya sendiri. Sakelar "Tab baru dalam mode desktop" di lembar edit menentukan mode awal tab baru. Profil mengirim user agent Chrome desktop dengan versi yang sama seperti WebView perangkat, menandai dirinya bukan perangkat seluler di client hints bila WebView mendukung, dan halaman ditata selebar 1280 piksel.
-- **Proxy:** `core/` adalah pustaka Rust (`libprismacore.so`). Saat profil dibuka, pustaka ini membuka proxy HTTP lokal di `127.0.0.1:<port acak>` dan WebView diarahkan ke sana. Setiap koneksi diteruskan ke proxy milik profil: HTTP, HTTPS, SOCKS4/4a, atau SOCKS5, dengan atau tanpa user dan sandi. Kalau proxy profil mati atau sandinya salah, halaman gagal dimuat (502). Koneksi tidak pernah dialihkan ke jalur langsung.
-- **Sakelar proxy:** tiap profil bisa mematikan proxynya tanpa menghapus alamatnya, dari daftar profil, lembar edit, atau ikon perisai di browser. Perisai hijau berarti lewat proxy, oranye berarti proxy dimatikan dan profil memakai IP asli perangkat.
-- **Daftar profil:** SQLite bawaan Android dengan `ListView` + `CursorAdapter`. Hanya baris yang terlihat yang punya view.
-- **Cookie:** editor bekerja per situs, seperti ekstensi Cookie-Editor. Dibuka dari browser, ia hanya menampilkan cookie situs yang sedang dibuka (misalnya `x.com` beserta subdomainnya). Salin, simpan, dan hapus hanya mengenai situs itu. "Semua situs" menampilkan situs lain di profil. Format: JSON Cookie-Editor / EditThisCookie, `cookies.txt` Netscape, dan teks `nama=nilai; …`.
-- **Cadangan otomatis:** Ekspor → Cadangan otomatis. Pilih folder (misalnya di kartu SD atau folder yang disinkronkan ke awan), jadwal (tiap hari, 3 hari, atau minggu), berapa cadangan terakhir yang disimpan (3, 7, atau 14), dan sandi. Cadangan ditulis saat tidak ada profil yang terbuka, dibaca ulang dari folder sebelum dianggap berhasil, dan hanya cadangan buatan pemasangan ini yang dihapus untuk memberi tempat. Kalau gagal lebih lama dari satu jadwal, aplikasi memberi tahu saat dibuka. Sandinya disimpan di aplikasi supaya cadangan bisa dibuat tanpa bertanya.
-- **Ekspor satu profil:** tekan lama profil → "Ekspor profil ini". Hasilnya satu berkas `.lcb` (opsional bersandi) berisi proxy, cookie, bookmark, tab yang terbuka, dan sidik jari profil itu. Di ponsel tujuan, Impor menambahkannya sebagai profil baru tanpa menyentuh profil lain. Data situs selain cookie (localStorage, IndexedDB) tidak ikut; untuk itu pakai cadangan penuh.
-- **Cadangan pindah perangkat:** satu file `.lcb` (ZIP, opsional dienkripsi AES-256-GCM per blok dengan kunci PBKDF2) berisi daftar profil dengan cookie, basis data aplikasi, dan berkas data WebView tiap profil: cookie, localStorage, IndexedDB. Cache tidak ikut. Saat impor:
-  - **Pulihkan semuanya** mengganti seluruh data di perangkat dengan isi cadangan, sehingga sesi yang disimpan di luar cookie ikut pindah. Berkas dibongkar ke folder sementara dan baru ditukar saat aplikasi dibuka ulang, sebelum WebView menyentuh apa pun.
-  - **Tambahkan sebagai profil baru** menambah profil dari cadangan tanpa menghapus yang ada. Hanya cookie yang ikut, dipasang saat tiap profil pertama dibuka.
-- **Tampilan:** sistem desain bergaya Cupertino di `Ui.kt` dari View bawaan Android: mode terang dan gelap, judul besar, kartu membulat, bilah melayang tembus pandang, lembar bawah, sakelar dan ikon yang digambar dengan Canvas. Tidak ada pustaka UI, gambar, atau font tambahan.
+- [Tentang](#tentang)
+- [Fitur](#fitur)
+- [Unduh dan pasang](#unduh-dan-pasang)
+- [Format proxy](#format-proxy)
+- [Cara kerja](#cara-kerja)
+- [Membangun dari sumber](#membangun-dari-sumber)
+- [Pengujian](#pengujian)
+- [Batasan](#batasan)
+- [Dokumen lain](#dokumen-lain)
+- [Lisensi](#lisensi)
 
-## Format proxy yang diterima
+## Tentang
+
+Prisma dibuat untuk orang yang mengelola banyak akun dari satu ponsel. Tiap profil adalah wadah terpisah: login di satu profil tidak terlihat dari profil lain, dan tiap profil bisa keluar ke internet lewat proxy yang berbeda.
+
+Tiga hal yang dijaga sejak awal:
+
+- **Ringan.** APK arm64 sekitar 1,7 MB. Tidak ada SDK iklan, analitik, atau pustaka UI. Satu-satunya dependensi saat berjalan adalah `androidx.webkit`.
+- **Tidak bocor.** Kalau proxy sebuah profil mati, halaman gagal dimuat. Koneksi tidak pernah dialihkan diam-diam ke IP asli perangkat, termasuk untuk unduhan.
+- **Tahan banyak.** Ribuan profil tersimpan tanpa menambah pemakaian memori, karena WebView hanya dibuat saat profil dibuka.
+
+## Fitur
+
+### Profil
+
+- Cookie, localStorage, IndexedDB, proxy, user agent, halaman awal, dan bookmark terpisah per profil.
+- **Buat massal:** isi jumlah profil, daftar proxy (boleh kosong), dan halaman awal. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran.
+- **Hapus banyak sekaligus:** tombol centang di kanan atas, atau tahan satu profil lalu **Pilih banyak**. **Pilih semua** mengikuti hasil pencarian.
+- **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
+
+### Proxy
+
+- HTTP, HTTPS, SOCKS4/4a, dan SOCKS5, dengan atau tanpa user dan sandi, termasuk alamat IPv6.
+- **Tes proxy** mencoba tiap jenis, mengisi jenis yang berhasil, dan menampilkan IP keluar.
+- **Sakelar proxy per profil** tanpa menghapus alamatnya. Perisai hijau di browser berarti lewat proxy; oranye berarti proxy dimatikan dan profil memakai IP perangkat.
+- **Unduhan lewat proxy profil** dengan cookie profil, disimpan ke `Download/Prisma`. Pengunduh bawaan Android tidak dipakai karena akan memakai IP asli.
+
+### Privasi
+
+- **WebRTC dimatikan di profil ber-proxy.** WebRTC mengirim data langsung dari perangkat tanpa lewat proxy, sehingga situs bisa membaca IP asli. Akibatnya panggilan video dan suara di web tidak berfungsi di profil itu.
+- **Zona waktu ikut proxy** (sakelar per profil, bawaan mati). Halaman melihat jam di lokasi IP keluar proxy, bukan jam ponsel.
+- **Sidik jari acak** (sakelar per profil, bawaan mati). Gambar canvas, piksel WebGL, dan data audio yang dibaca situs diberi derau sangat kecil yang khas untuk profil itu: berbeda antarprofil, sama setiap kali profil dibuka, dan ikut pindah lewat cadangan. Ini pendekatan yang dipakai Brave.
+- Ketiganya juga berlaku di dalam bingkai (iframe) se-asal, tempat WebView sendiri tidak menjalankan skrip pelindung.
+
+Batas perlindungan ini dijelaskan di bagian [Batasan](#batasan).
+
+### Browser
+
+- **Tab** yang berbagi cookie dan proxy profilnya. Tab yang terbuka diingat saat profil ditutup.
+- **Mode desktop per tab**, dengan user agent Chrome desktop yang versinya sama seperti WebView perangkat.
+- **Bookmark** yang bisa dibagi ke semua profil atau disimpan untuk satu profil saja.
+- Cari di halaman, video layar penuh, bagikan halaman, dan menu tahan-lama untuk tautan dan gambar.
+- Kalau proses halaman mati karena kehabisan memori, hanya tab itu yang dimuat ulang.
+
+### Cookie
+
+- Editor per situs, seperti ekstensi Cookie-Editor: dibuka dari browser, ia hanya menampilkan cookie situs yang sedang dibuka.
+- Impor dan ekspor dalam format JSON Cookie-Editor / EditThisCookie, `cookies.txt` Netscape, dan teks `nama=nilai; …`.
+
+### Cadangan
+
+- **Cadangan penuh:** satu berkas `.lcb` berisi semua profil, basis data aplikasi, dan data situs tiap profil. Opsional dienkripsi dengan sandi (AES-256-GCM, kunci dari PBKDF2).
+- **Cadangan otomatis:** ke folder pilihan, tiap hari, tiap 3 hari, atau tiap minggu, dengan 3, 7, atau 14 cadangan terakhir yang disimpan. Bisa dinyalakan dan dimatikan; bawaannya mati.
+- **Ekspor satu profil:** satu berkas berisi proxy, cookie, bookmark, tab, dan sidik jari satu profil, untuk memindahkan satu akun ke ponsel atau orang lain.
+- Saat impor, pilih **Pulihkan semuanya** (mengganti isi perangkat, sesi login ikut) atau **Tambahkan sebagai profil baru** (hanya cookie yang ikut).
+
+### Tampilan
+
+- Mode terang dan gelap mengikuti sistem, dengan komponen bergaya Cupertino yang digambar sendiri dari View bawaan Android.
+
+## Unduh dan pasang
+
+1. Buka halaman [Releases](https://github.com/BeforeCT/PRISMA/releases).
+2. Unduh `Prisma-<versi>-arm64.apk`. Berkas ini cocok untuk hampir semua ponsel sekarang. Kalau ragu, pilih `Prisma-<versi>-universal.apk`.
+3. Pasang. Versi baru bisa dipasang menimpa versi lama tanpa kehilangan profil.
+
+Syarat: Android 8.0 atau lebih baru, dan Android System WebView yang mendukung multi-profil (kira-kira versi 119 ke atas). Aplikasi menampilkan pesan kalau WebView terlalu lama.
+
+Tiap rilis menyertakan `SHA256SUMS.txt` untuk memeriksa berkas yang diunduh.
+
+## Format proxy
 
 ```
 socks5://user:pass@host:port      http://host:port          https://user:pass@host:port
@@ -45,43 +115,92 @@ user:pass@host:port               user:pass:host:port       host:port@user:pass
 socks5://[2001:db8::1]:1080
 ```
 
-Tanpa awalan jenis, proxy dianggap HTTP. Tombol "Tes proxy" mencoba HTTP, SOCKS5, SOCKS4, lalu HTTPS, mengisi jenis yang berhasil, dan menampilkan IP keluar.
+Tanpa awalan jenis, proxy dianggap HTTP.
 
-## Build dan uji
+## Cara kerja
 
-Butuh JDK 17, Android SDK (platform 35, build-tools 35.0.0) dan NDK, Rust dengan target Android (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`), `cargo-ndk`, dan Gradle 8.9 atau lebih baru.
+| Bagian | Isi |
+| --- | --- |
+| `app/` | Aplikasi Android dalam Kotlin, tanpa pustaka UI. |
+| `core/` | Penerus proxy dalam Rust (`libprismacore.so`), dipanggil lewat JNI. |
+| `tools/` | Uji skrip halaman, server SOCKS5 untuk uji, uji emulator, dan `mesin.sh` untuk menyiapkan mesin baru. |
+| `shots/` | Hasil render layar dari uji otomatis. |
+| `docs/` | Logo. |
 
+- **Isolasi profil.** Tiap profil adalah satu profil WebView bernama `p<id>` (API multi-profil `androidx.webkit`). WebView dibuat saat profil dibuka dan dihancurkan saat ditutup.
+- **Proxy.** Saat profil dibuka, inti Rust membuka proxy HTTP lokal di `127.0.0.1:<port acak>` dan WebView diarahkan ke sana. Setiap koneksi diteruskan ke proxy milik profil. Kalau proxy itu mati atau sandinya salah, halaman mendapat galat 502.
+- **Skrip pelindung.** Satu skrip (`app/src/main/assets/guard.js`) disuntikkan sebelum skrip halaman. Isinya pemblokir WebRTC, zona waktu, dan derau sidik jari, dan ia memasang dirinya ke setiap bingkai se-asal.
+- **Daftar profil.** SQLite bawaan Android dengan `ListView` dan `CursorAdapter`, sehingga hanya baris yang terlihat yang punya view.
+- **Cadangan.** ZIP berisi `backup.json`, basis data, dan berkas data WebView tanpa cache. Pemulihan penuh dibongkar ke folder sementara dan baru ditukar saat aplikasi dibuka ulang, sebelum WebView menyentuh apa pun.
+
+ID paket Android tetap `app.lite.container`, nama dari sebelum aplikasi ini bernama Prisma. ID itu sengaja tidak diganti: Android menganggap ID paket yang berbeda sebagai aplikasi lain, sehingga pembaruan tidak bisa terpasang di atas versi lama dan semua profil pengguna hilang. Cadangan lama (format `litecontainer-backup`) juga tetap bisa dibaca.
+
+## Membangun dari sumber
+
+Yang dibutuhkan: JDK 17, Android SDK (platform 35, build-tools 35.0.0) dan NDK 27.2.12479018, Gradle 8.9 atau lebih baru, Rust dengan target `aarch64-linux-android`, `armv7-linux-androideabi`, dan `x86_64-linux-android`, serta `cargo-ndk`.
+
+Di mesin Linux yang masih kosong, satu perintah memasang semuanya ke `$HOME`:
+
+```sh
+sh tools/mesin.sh alat
+. $HOME/prisma-env.sh
 ```
-export ANDROID_HOME=...  ANDROID_NDK_HOME=...  GRADLE=/path/ke/gradle
-sh test.sh                # uji inti Rust dan uji Robolectric; layar dirender ke app/build/shots/
+
+Lalu:
+
+```sh
+sh test.sh                # uji inti Rust, skrip halaman, dan Robolectric
 NEW_KEY=1 sh build.sh     # pertama kali: membuat kunci tanda tangan sendiri, lalu APK rilis di dist/
 sh build.sh               # berikutnya
 ```
 
-`NEW_KEY=1` membuat `prisma.jks` dan `keystore.properties` di folder proyek. Keduanya ada di `.gitignore` dan tidak boleh di-commit. APK yang ditandatangani dengan kunci sendiri bisa dipasang di ponsel yang belum punya Prisma, tetapi tidak bisa menimpa pemasangan dari rilis resmi, karena Android menolak pembaruan yang kuncinya berbeda. Kunci rilis resmi dipegang pemilik proyek.
+`NEW_KEY=1` membuat `prisma.jks` dan `keystore.properties` di folder proyek. Keduanya ada di `.gitignore` dan tidak boleh di-commit.
 
-Setiap push dan pull request diuji dan dibangun oleh GitHub Actions (`.github/workflows/build.yml`); APK-nya bisa diunduh dari halaman run, juga dengan kunci sekali pakai.
+APK yang ditandatangani dengan kunci sendiri bisa dipasang di ponsel yang belum punya Prisma, tetapi tidak bisa menimpa pemasangan dari rilis resmi, karena Android menolak pembaruan yang kuncinya berbeda. Kunci rilis resmi dipegang pemilik proyek.
 
-Sebelum mengirim perubahan: `sh test.sh` harus lulus dan `gradle :app:lintRelease` tanpa galat. Aturan yang harus dijaga ada di `HANDOFF.md` (bagian "Batasan yang harus dijaga" dan "Ketahanan terhadap crash"), dan langkah uji di ponsel ada di `UJI-PONSEL.md`.
+Setiap push dan pull request diuji dan dibangun oleh GitHub Actions (`.github/workflows/build.yml`) dengan kunci sekali pakai.
 
-Uji Robolectric mencakup round-trip cadangan (gabung dan pulihkan penuh, dengan dan tanpa sandi, file rusak), migrasi basis data dari versi 0.1, pembacaan format cookie WebView, pemisahan cookie per situs, dan sakelar proxy. Contoh hasil render ada di `shots/`. `tools/emulator_test.sh` menjalankan uji fungsional di emulator yang sudah di-root (butuh KVM agar cukup cepat).
+## Pengujian
 
-Pasang `dist/app-arm64-v8a-release.apk` di ponsel 64-bit, atau `app-universal-release.apk` kalau ragu.
+`sh test.sh` menjalankan tiga lapis uji di komputer, tanpa ponsel:
+
+- **Inti Rust:** penerusan lewat SOCKS5, SOCKS4a, dan HTTP, penolakan saat sandi proxy salah, dan teks proxy yang sengaja dirusak.
+- **Skrip halaman** (`tools/guard_test.js`, `tools/tz_shim_test.js`): dijalankan di konteks V8 terpisah dengan DOM tiruan, dan aritmetika jam dibandingkan dengan jam asli di 13 zona waktu.
+- **Robolectric:** layar asli aplikasi dengan WebView tiruan. Mencakup round-trip cadangan, migrasi basis data dari versi lama, format cookie, dan uji tekanan: ribuan profil, berkas cadangan yang dirusak acak, ekspor saat thread lain menulis, folder cadangan yang gagal dengan berbagai cara, dan penekanan tombol acak di setiap layar.
+
+Yang tidak bisa dilihat uji ini: WebView yang sebenarnya, batas memori ponsel, dan perbedaan antarvendor Android. Langkah uji di ponsel ada di [`UJI-PONSEL.md`](UJI-PONSEL.md), dan apa yang sudah serta belum terbukti di ponsel dicatat di [`HANDOFF.md`](HANDOFF.md).
+
+Sebelum mengirim perubahan, `sh test.sh` harus lulus dan `gradle :app:lintRelease` tanpa galat.
 
 ## Batasan
 
-- Butuh Android 8.0+ dan Android System WebView yang mendukung multi-profile (kira-kira versi 119 ke atas). Aplikasi menampilkan pesan kalau WebView terlalu lama.
-- Pengaturan proxy WebView berlaku untuk seluruh proses, jadi hanya satu profil yang hidup pada satu waktu. Mengubah sakelar proxy dari dalam browser membuka ulang profil.
-- Unduhan berhenti kalau profil ditutup, dan tidak bisa dilanjutkan dari tengah.
-- Unduhan yang dipicu formulir POST diambil ulang dengan GET, jadi bisa gagal di situs yang mensyaratkan POST. Ini batasan WebView.
+**Perlindungan privasi**
+
+- Sidik jari acak hanya mengubah canvas, WebGL, dan audio. Model GPU, ukuran layar, daftar font, jumlah inti CPU, dan bahasa tidak diubah. Ini bukan penyamaran tingkat mesin browser seperti Camoufox.
+- Situs bisa mengetahui bahwa ada derau, walaupun tidak bisa menghapusnya. Dengan derau, sebuah profil terlihat unik, sehingga situs yang sama bisa mengenalinya lagi di kunjungan berikutnya.
+- Web worker tidak tercakup: di sana halaman masih melihat jam ponsel dan nilai asli.
+- Tanpa sakelar sidik jari acak, sidik jari perangkat sama untuk semua profil.
 - Mode desktop mengubah user agent dan lebar tata letak. Situs masih bisa mengenali layar sentuh dan ukuran layar ponsel lewat JavaScript.
-- Pulihkan penuh menyalin berkas WebView apa adanya. WebView di perangkat tujuan sebaiknya sama atau lebih baru daripada di perangkat asal; WebView yang lebih lama bisa menolak data dari versi yang lebih baru. Situs yang mengikat sesi ke perangkat atau IP tetap bisa meminta login ulang.
-- Tutup semua profil sebelum mengekspor, supaya WebView sudah menulis datanya ke penyimpanan.
-- Blur sungguhan hanya ada di balik lembar bawah pada Android 12+. Bilah melayang memakai lapisan tembus pandang tanpa blur.
-- Pengelompokan situs memakai aturan sederhana untuk domain seperti `co.id`, bukan daftar public suffix lengkap.
-- WebRTC bisa mengirim UDP di luar proxy. WebView tidak menyediakan sakelar untuk mematikannya.
+
+**Browser**
+
+- Pengaturan proxy WebView berlaku untuk seluruh proses, jadi hanya satu profil yang hidup pada satu waktu. Mengubah sakelar proxy dari dalam browser membuka ulang profil.
+- Unduhan berhenti kalau profil ditutup dan tidak bisa dilanjutkan dari tengah. Unduhan yang dipicu formulir POST diambil ulang dengan GET, jadi bisa gagal di situs yang mensyaratkan POST.
 - Profil yang pernah dibuka tetap dimuat oleh WebView sampai aplikasi ditutup. Setelah membuka sangat banyak profil dalam satu sesi, tutup aplikasi dari daftar aplikasi terbaru untuk melepas memorinya.
-- Sidik jari perangkat (canvas, WebGL, font) sama untuk semua profil. Yang berbeda per profil hanya cookie, storage, proxy, dan user agent.
+- Pengelompokan situs memakai aturan sederhana untuk domain seperti `co.id`, bukan daftar public suffix lengkap.
+- Blur sungguhan hanya ada di balik lembar bawah pada Android 12 ke atas.
+
+**Cadangan**
+
+- Pulihkan penuh menyalin berkas WebView apa adanya. WebView di perangkat tujuan sebaiknya sama atau lebih baru daripada di perangkat asal. Situs yang mengikat sesi ke perangkat atau IP tetap bisa meminta login ulang.
+- Tutup semua profil sebelum mengekspor secara manual, supaya WebView sudah menulis datanya. Cadangan otomatis menunggu sendiri sampai tidak ada profil yang terbuka.
+- Ekspor satu profil dan "Tambahkan sebagai profil baru" hanya membawa cookie, bukan localStorage atau IndexedDB.
+- Sandi cadangan otomatis disimpan di penyimpanan pribadi aplikasi supaya cadangan bisa dibuat tanpa bertanya.
+
+## Dokumen lain
+
+- [`HANDOFF.md`](HANDOFF.md): keputusan desain, aturan yang harus dijaga, riwayat perubahan per versi, dan status verifikasi.
+- [`UJI-PONSEL.md`](UJI-PONSEL.md): langkah uji di ponsel sungguhan.
 
 ## Lisensi
 

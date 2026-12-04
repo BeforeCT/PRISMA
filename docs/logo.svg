@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="256" height="256" role="img" aria-label="Prisma">
+  <!-- The app icon as Android draws it: the middle 72 of the 108-unit adaptive canvas
+       (app/src/main/res/drawable/ic_launcher_background.xml and ic_launcher_foreground.xml). -->
+  <defs>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="14" y1="8" x2="94" y2="100">
+      <stop offset="0" stop-color="#39B8FF"/>
+      <stop offset="0.55" stop-color="#0A7BFF"/>
+      <stop offset="1" stop-color="#4B3FE0"/>
+    </linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="40" cy="22" r="62">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="shape"><rect x="18" y="18" width="72" height="72" rx="17"/></clipPath>
+  </defs>
+  <g clip-path="url(#shape)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#sky)"/>
+    <rect x="0" y="0" width="108" height="108" fill="url(#glow)"/>
+    <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round">
+      <path opacity="0.26" d="M62,35L79,64L45,64z"/>
+      <path opacity="0.5" d="M55,39L72,68L38,68z"/>
+      <path d="M48,43L65,72L31,72z"/>
+    </g>
+  </g>
+</svg>
