@@ -1,0 +1,23 @@
+# Signing key and its passwords. Never commit these: whoever has them can
+# publish an update that installs over the real app.
+*.jks
+*.keystore
+keystore.properties
+
+# Build output
+dist/
+build/
+app/build/
+core/target/
+.gradle/
+.kotlin/
+local.properties
+
+# The Rust core compiled for Android; build.sh regenerates it.
+app/src/main/jniLibs/
+
+# Editors and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store

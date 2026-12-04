@@ -1,0 +1,374 @@
+package app.lite.container
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+class Profile(
+    val id: Long,
+    val name: String,
+    val proxy: String,
+    val ua: String,
+    val home: String,
+    /** False when the user switched the proxy off; the proxy string is kept. */
+    val proxyOn: Boolean = true,
+    /** Ask sites for their desktop version. */
+    val desktop: Boolean = false,
+) {
+    /** The proxy this profile actually uses right now ("" = direct). */
+    val activeProxy get() = if (proxyOn) proxy else ""
+
+    /** Name of the WebView profile that holds this profile's cookies and storage. */
+    val webName get() = webName(id)
+}
+
+fun webName(id: Long) = "p$id"
+
+/** User-agent handling for desktop mode. */
+object Desktop {
+    /** Layout width, in CSS pixels, that pages are given in desktop mode. */
+    const val VIEWPORT = 1280
+
+    /**
+     * Desktop Chrome user agent with the same Chrome version as this device's
+     * WebView, so the profile does not claim a browser version it is not.
+     */
+    fun userAgent(webViewUa: String): String {
+        val version = Regex("Chrome/([0-9.]+)").find(webViewUa)?.groupValues?.get(1) ?: "124.0.0.0"
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$version Safari/537.36"
+    }
+
+    /** A user agent the user typed that already describes a desktop browser is kept as it is. */
+    fun isDesktopUa(ua: String) = ua.isNotBlank() && !ua.contains("Mobile") && !ua.contains("Android")
+
+    /** The user agent a profile sends, or "" for the WebView default. */
+    fun effectiveUa(custom: String, desktop: Boolean, webViewUa: String): String = when {
+        !desktop -> custom.trim()
+        isDesktopUa(custom) -> custom.trim()
+        else -> userAgent(webViewUa)
+    }
+
+    /** Makes a page lay itself out at desktop width even if it asks for the device width. */
+    val VIEWPORT_JS = "(function(){var m=document.querySelector('meta[name=viewport]');" +
+        "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}" +
+        "m.setAttribute('content','width=$VIEWPORT');})()"
+}
+
+/** Plans the profiles that "Buat massal" creates. */
+object Bulk {
+    const val MAX = 5000
+
+    class Plan(val profiles: List<Pair<String, String>>, val bad: List<String>, val proxies: Int, val error: String? = null)
+
+    /**
+     * A start page as typed: "x.com" means "https://x.com". Blank stays blank
+     * (the default start page).
+     */
+    fun home(input: String): String {
+        val t = input.trim()
+        return when {
+            t.isEmpty() -> ""
+            t.startsWith("http://", true) || t.startsWith("https://", true) -> t
+            else -> "https://$t"
+        }
+    }
+
+    /**
+     * Names and proxies of the profiles to create.
+     *
+     * - No proxies: [count] profiles without a proxy.
+     * - Proxies and no count: one profile per proxy.
+     * - Both: [count] profiles; proxies are handed out in order and start over
+     *   when there are more profiles than proxies, never leaving one without.
+     *
+     * [normalize] turns a proxy line into its canonical form, "" for "direct",
+     * or "ERR ..." when it is not a proxy. [existing] is the number of profiles
+     * already stored, used to continue the numbering.
+     */
+    fun plan(prefix: String, count: String, proxyLines: String, existing: Long, normalize: (String) -> String): Plan {
+        val name = prefix.trim().ifEmpty { "Profil" }
+        val good = ArrayList<String>()
+        val bad = ArrayList<String>()
+        for (raw in proxyLines.lines()) {
+            if (raw.isBlank()) continue
+            val canon = normalize(raw.trim())
+            if (canon.startsWith("ERR ") || canon.length > Db.MAX_PROXY) bad.add(raw.trim().take(80)) else good.add(canon)
+        }
+        val wanted = count.trim()
+        val n = when {
+            wanted.isEmpty() -> good.size
+            else -> wanted.toIntOrNull() ?: return Plan(emptyList(), bad, good.size, "Jumlah profil harus berupa angka.")
+        }
+        if (wanted.isEmpty() && good.isEmpty()) {
+            return Plan(emptyList(), bad, 0, if (bad.isEmpty()) "Isi jumlah profil, atau tempel daftar proxy." else "Tidak ada baris proxy yang valid.")
+        }
+        if (n < 1) return Plan(emptyList(), bad, good.size, "Jumlah profil minimal 1.")
+        if (n > MAX) return Plan(emptyList(), bad, good.size, "Paling banyak $MAX profil sekali buat.")
+        // Typed proxies that all failed must not silently become profiles without a proxy.
+        if (good.isEmpty() && bad.isNotEmpty()) return Plan(emptyList(), bad, 0, "Tidak ada baris proxy yang valid.")
+        val profiles = (0 until n).map { i -> "$name ${existing + i + 1}" to if (good.isEmpty()) "" else good[i % good.size] }
+        return Plan(profiles, bad, good.size)
+    }
+}
+
+class SavedTab(val url: String, val title: String)
+
+class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) {
+    /** Shown in every profile. */
+    val shared get() = pid == 0L
+}
+
+/**
+ * App database. Everything the profile list and the backup need lives here, so
+ * neither of them has to load a WebView profile.
+ *
+ * - `profiles`: one row per profile.
+ * - `hosts`: hosts a profile has talked to (used to enumerate its cookies).
+ * - `jar`: the profile's cookies as Cookie-Editor JSON. `pending = 1` means the
+ *   cookies were imported and still have to be written into the WebView
+ *   profile the next time it is opened; `pending = 0` is a snapshot taken when
+ *   the profile was last closed.
+ * - `trash`: WebView profiles whose data still has to be deleted.
+ * - `tabs`: the tabs a profile had open when it was last closed.
+ * - `bookmarks`: saved pages. `pid = 0` is shown in every profile, any other
+ *   value only in that profile.
+ */
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", null, VERSION) {
+
+    companion object {
+        @Volatile private var inst: Db? = null
+        fun get(ctx: Context): Db = inst ?: synchronized(this) {
+            inst ?: Db(ctx.applicationContext).also { inst = it }
+        }
+        const val DEFAULT_HOME = "https://www.google.com"
+        /** Schema version. Raise it together with a step in [onUpgrade]. */
+        const val VERSION = 5
+        private const val JAR_CHUNK = 200_000
+        /**
+         * Longest address kept as a bookmark or remembered tab. One row read back
+         * from the database cannot exceed about 2 MB, and a `data:` page can be
+         * larger than that on its own.
+         */
+        const val MAX_URL = 8000
+        const val MAX_PROXY = 2000
+        private const val TABS =
+            "CREATE TABLE IF NOT EXISTS tabs(pid INTEGER NOT NULL, pos INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, " +
+                "active INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pid, pos)) WITHOUT ROWID"
+        private const val BOOKMARKS =
+            "CREATE TABLE IF NOT EXISTS bookmarks(_id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, UNIQUE(pid, url))"
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.enableWriteAheadLogging()
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
+                "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
+                "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
+        db.execSQL("CREATE TABLE jar(pid INTEGER PRIMARY KEY, json TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE trash(name TEXT PRIMARY KEY)")
+        db.execSQL(BOOKMARKS)
+        db.execSQL(TABS)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE profiles ADD COLUMN proxy_on INTEGER NOT NULL DEFAULT 1")
+        if (oldVersion < 3) db.execSQL(BOOKMARKS)
+        if (oldVersion < 4) db.execSQL("ALTER TABLE profiles ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 5) db.execSQL(TABS)
+    }
+
+    /** Cursor for the list: _id, name, proxy, proxy_on. The window loads rows lazily. */
+    fun query(filter: String): Cursor {
+        val cols = "_id, name, proxy, proxy_on"
+        return if (filter.isBlank()) {
+            readableDatabase.rawQuery("SELECT $cols FROM profiles ORDER BY _id", null)
+        } else {
+            val like = "%" + filter.trim().replace("%", "\\%").replace("_", "\\_") + "%"
+            readableDatabase.rawQuery(
+                "SELECT $cols FROM profiles WHERE name LIKE ? ESCAPE '\\' OR proxy LIKE ? ESCAPE '\\' ORDER BY _id",
+                arrayOf(like, like)
+            )
+        }
+    }
+
+    fun count(): Long = readableDatabase.compileStatement("SELECT COUNT(*) FROM profiles").simpleQueryForLong()
+
+    fun profile(id: Long): Profile? =
+        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
+            if (it.moveToFirst()) Profile(it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0) else null
+        }
+
+    fun insert(name: String, proxy: String, ua: String = "", home: String = "", proxyOn: Boolean = true): Long =
+        writableDatabase.insert("profiles", null, values(name, proxy, ua, home).apply { put("proxy_on", if (proxyOn) 1 else 0) })
+
+    fun setProxyOn(id: Long, on: Boolean) {
+        writableDatabase.execSQL("UPDATE profiles SET proxy_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    fun setDesktop(id: Long, on: Boolean) {
+        writableDatabase.execSQL("UPDATE profiles SET desktop = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    fun update(id: Long, name: String, proxy: String, ua: String, home: String) {
+        writableDatabase.update("profiles", values(name, proxy, ua, home), "_id = ?", arrayOf(id.toString()))
+    }
+
+    // Lengths are bounded so that no profile row can outgrow what a cursor can read back.
+    private fun values(name: String, proxy: String, ua: String, home: String) = ContentValues().apply {
+        put("name", name.take(200))
+        put("proxy", proxy.take(MAX_PROXY))
+        put("ua", ua.take(1000))
+        put("home", home.take(MAX_URL))
+    }
+
+    fun touch(id: Long) {
+        writableDatabase.execSQL("UPDATE profiles SET last_used = ? WHERE _id = ?", arrayOf<Any>(System.currentTimeMillis(), id))
+    }
+
+    /** Removes the rows and queues the WebView profile's data for deletion. */
+    fun delete(id: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val arg = arrayOf(id.toString())
+            db.delete("profiles", "_id = ?", arg)
+            db.delete("hosts", "pid = ?", arg)
+            db.delete("jar", "pid = ?", arg)
+            db.delete("bookmarks", "pid = ?", arg)
+            db.delete("tabs", "pid = ?", arg)
+            db.execSQL("INSERT OR IGNORE INTO trash(name) VALUES(?)", arrayOf(webName(id)))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replaces the remembered tabs of [pid]; [active] is the index of the tab on screen. */
+    fun saveTabs(pid: Long, list: List<SavedTab>, active: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("tabs", "pid = ?", arrayOf(pid.toString()))
+            val current = list.getOrNull(active)
+            list.filter { it.url.length <= MAX_URL }.forEachIndexed { i, t ->
+                db.execSQL("INSERT INTO tabs(pid, pos, url, title, active) VALUES(?, ?, ?, ?, ?)", arrayOf<Any>(pid, i, t.url, t.title.take(300), if (t === current) 1 else 0))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** The remembered tabs of [pid], in order, and the index of the one that was on screen. */
+    fun tabs(pid: Long): Pair<List<SavedTab>, Int> =
+        readableDatabase.rawQuery("SELECT url, title, active FROM tabs WHERE pid = ? ORDER BY pos", arrayOf(pid.toString())).use { c ->
+            val list = ArrayList<SavedTab>()
+            var active = 0
+            while (c.moveToNext()) {
+                if (c.getInt(2) != 0) active = list.size
+                list.add(SavedTab(c.getString(0), c.getString(1)))
+            }
+            list to active
+        }
+
+    /** Bookmarks visible in profile [pid]: its own and the shared ones, by title. */
+    fun bookmarks(pid: Long): List<Bookmark> = readableDatabase.rawQuery(
+        "SELECT _id, pid, title, url FROM bookmarks WHERE pid = 0 OR pid = ? ORDER BY title COLLATE NOCASE, _id", arrayOf(pid.toString())
+    ).use { c ->
+        ArrayList<Bookmark>().apply { while (c.moveToNext()) add(Bookmark(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3))) }
+    }
+
+    /** Bookmarks stored for exactly [pid] (0 = the shared list). */
+    fun ownBookmarks(pid: Long): List<Bookmark> = readableDatabase.rawQuery(
+        "SELECT _id, pid, title, url FROM bookmarks WHERE pid = ? ORDER BY _id", arrayOf(pid.toString())
+    ).use { c ->
+        ArrayList<Bookmark>().apply { while (c.moveToNext()) add(Bookmark(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3))) }
+    }
+
+    fun findBookmark(pid: Long, url: String): Bookmark? = bookmarks(pid).firstOrNull { it.url == url }
+
+    /** Saves a page; [pid] 0 shares it with every profile. Saving the same page again updates its title. */
+    fun addBookmark(pid: Long, title: String, url: String) {
+        if (url.isEmpty() || url.length > MAX_URL) return
+        val name = title.trim().take(300).ifEmpty { url }
+        val db = writableDatabase
+        // Two statements instead of an upsert, which SQLite on Android 8-10 does not have.
+        db.execSQL("UPDATE bookmarks SET title = ? WHERE pid = ? AND url = ?", arrayOf<Any>(name, pid, url))
+        db.execSQL("INSERT OR IGNORE INTO bookmarks(pid, title, url) VALUES(?, ?, ?)", arrayOf<Any>(pid, name, url))
+    }
+
+    fun deleteBookmark(id: Long) {
+        writableDatabase.delete("bookmarks", "_id = ?", arrayOf(id.toString()))
+    }
+
+    fun trash(): List<String> = readableDatabase.rawQuery("SELECT name FROM trash", null).use { c ->
+        ArrayList<String>().apply { while (c.moveToNext()) add(c.getString(0)) }
+    }
+
+    fun untrash(name: String) {
+        writableDatabase.delete("trash", "name = ?", arrayOf(name))
+    }
+
+    fun hosts(pid: Long): List<String> =
+        readableDatabase.rawQuery("SELECT host FROM hosts WHERE pid = ?", arrayOf(pid.toString())).use { c ->
+            ArrayList<String>().apply { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+    fun addHosts(pid: Long, hosts: Collection<String>) {
+        if (hosts.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val st = db.compileStatement("INSERT OR IGNORE INTO hosts(pid, host) VALUES(?, ?)")
+            for (h in hosts) {
+                st.bindLong(1, pid)
+                st.bindString(2, h)
+                st.executeInsert()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun clearHosts(pid: Long) {
+        writableDatabase.delete("hosts", "pid = ?", arrayOf(pid.toString()))
+    }
+
+    /** Returns (json, pending) or null. */
+    /**
+     * The profile's cookies as JSON, and whether they still have to be written into WebView.
+     * Read in pieces: a single cursor row cannot hold more than about 2 MB, and a
+     * profile with thousands of cookies can exceed that.
+     */
+    fun jar(pid: Long): Pair<String, Boolean>? {
+        val arg = arrayOf(pid.toString())
+        val (length, pending) = readableDatabase.rawQuery("SELECT length(json), pending FROM jar WHERE pid = ?", arg).use {
+            if (!it.moveToFirst()) return null
+            it.getLong(0) to (it.getInt(1) != 0)
+        }
+        val json = StringBuilder(minOf(length, Int.MAX_VALUE.toLong()).toInt())
+        var at = 1L
+        while (at <= length) {
+            readableDatabase.rawQuery("SELECT substr(json, $at, $JAR_CHUNK) FROM jar WHERE pid = ?", arg).use {
+                if (it.moveToFirst()) json.append(it.getString(0))
+            }
+            at += JAR_CHUNK
+        }
+        return json.toString() to pending
+    }
+
+    fun setJar(pid: Long, json: String, pending: Boolean) {
+        writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO jar(pid, json, pending) VALUES(?, ?, ?)",
+            arrayOf<Any>(pid, json, if (pending) 1 else 0)
+        )
+    }
+}

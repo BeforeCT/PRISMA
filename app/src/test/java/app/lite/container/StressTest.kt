@@ -1,0 +1,758 @@
+package app.lite.container
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import android.view.View
+import android.widget.EditText
+import android.widget.ListView
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
+import java.util.Random
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * Tries to break the app on purpose: thousands of profiles made through the
+ * real screen, hostile text for every parser, hostile clients for the Rust
+ * forwarder, damaged backups, and a "monkey" that presses whatever is on screen.
+ *
+ * The Rust core used here is the real one, built for this machine and loaded
+ * through JNI (`test.sh` builds it). It is compiled like the Android build, so
+ * a panic in it ends the test run the same way it would end the app.
+ *
+ * What this cannot see: WebView itself, memory limits of a phone, and vendor
+ * differences between Android versions. Those need a device.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
+class StressTest {
+    private lateinit var ctx: Context
+
+    @Before
+    fun setUp() {
+        ctx = RuntimeEnvironment.getApplication()
+        reset()
+        Downloads.items.clear()
+    }
+
+    @After
+    fun reset() {
+        Db.get(ctx).close()
+        ctx.deleteDatabase("lite.db")
+        Db::class.java.getDeclaredField("inst").apply { isAccessible = true }.set(null, null)
+        File(ctx.filesDir, "restore").deleteRecursively()
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------
+
+    private fun idle() = Monkey.idle()
+    private fun content(a: Activity) = Monkey.content(a)
+    private fun dialog() = Monkey.dialog()
+    private fun sheet(): View = dialog()!!.window!!.decorView
+    private fun <T : View> all(root: View, type: Class<T>) = Monkey.all(root, type)
+    private fun texts(root: View) = Monkey.texts(root)
+    private fun junk(rnd: Random, max: Int = 24) = Monkey.junk(rnd, max)
+
+    private fun tap(root: View, label: String) {
+        val v = all(root, TextView::class.java).firstOrNull { it !is EditText && it.text.toString() == label } ?: error("no '$label' in ${texts(root)}")
+        var target: View? = v
+        while (target != null && !target.hasOnClickListeners()) target = target.parent as? View
+        (target ?: error("'$label' is not clickable")).performClick()
+        idle()
+    }
+
+    private fun time(block: () -> Unit): Long {
+        val t = System.nanoTime()
+        block()
+        return (System.nanoTime() - t) / 1_000_000
+    }
+
+    /** Printed into the test report; `test.sh` shows these lines. */
+    private fun report(what: String) = println("STRESS $what")
+
+    // ---- thousands of profiles ------------------------------------------------------------------
+
+    private fun bulk(main: MainActivity, count: String, proxies: String, home: String) {
+        tap(content(main), "Massal")
+        val fields = all(sheet(), EditText::class.java)
+        assertEquals("prefix, count, proxies, start page", 4, fields.size)
+        fields[1].setText(count)
+        fields[2].setText(proxies)
+        fields[3].setText(home)
+        tap(sheet(), "Buat profil")
+    }
+
+    private fun profileList(a: Activity) = all(content(a), ListView::class.java).single()
+
+    @Test
+    fun thousandsOfProfilesThroughTheRealScreen() {
+        val db = Db.get(ctx)
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+
+        // 1000 profiles without a proxy, opening x.com.
+        val first = time { bulk(main, "1000", "", "x.com") }
+        assertEquals(1000L, db.count())
+        db.profile(1000)!!.let {
+            assertEquals("Profil 1000", it.name)
+            assertEquals("", it.proxy)
+            assertEquals("https://x.com", it.home)
+        }
+        dialog()?.dismiss()
+        idle()
+
+        // 4000 more, sharing 300 proxies written in every accepted format.
+        val formats = listOf<(Int) -> String>(
+            { "10.0.${it / 250}.${it % 250 + 1}:8080" },
+            { "socks5://user$it:p%40ss$it@gw$it.proxy.example:1080" },
+            { "gw$it.proxy.example:3128:user$it:secret$it" },
+            { "user$it:secret$it@gw$it.proxy.example:8000" },
+            { "http://[2001:db8::${it.toString(16)}]:8080" },
+            { "socks4://10.1.${it / 250}.${it % 250 + 1}:1080" },
+        )
+        val lines = (0 until 300).map { formats[it % formats.size](it) }
+        val second = time { bulk(main, "4000", lines.joinToString("\n"), "") }
+        assertEquals(5000L, db.count())
+        val canon = lines.map { Core.normalize(it) }
+        assertTrue("a proxy line was rejected by the real parser: ${canon.filter { it.startsWith("ERR") }}", canon.none { it.startsWith("ERR") || it.isEmpty() })
+        for (i in listOf(0, 1, 299, 300, 301, 3999)) assertEquals(canon[i % 300], db.profile(1001L + i)!!.proxy)
+        assertTrue("the result notice mentions shared proxies", texts(sheet()).any { it.contains("bergiliran") })
+        dialog()?.dismiss()
+        idle()
+
+        // Over the limit, or with only unusable proxies, nothing is created.
+        bulk(main, "5001", "", "")
+        assertTrue(texts(sheet()).any { it.contains("Paling banyak") })
+        dialog()?.dismiss()
+        bulk(main, "50", "this is not a proxy\nneither is this", "")
+        assertTrue(texts(sheet()).any { it.contains("Tidak ada baris proxy yang valid") })
+        dialog()?.dismiss()
+        bulk(main, "99999999999999999999", "", "")
+        assertTrue(texts(sheet()).any { it.contains("angka") })
+        dialog()?.dismiss()
+        idle()
+        assertEquals(5000L, db.count())
+
+        // The list shows all of them; every row can be drawn.
+        val list = profileList(main)
+        assertEquals(5000, list.adapter.count)
+        var row: View? = null
+        val draw = time { for (i in 0 until 5000) row = list.adapter.getView(i, row, list) }
+
+        // Search narrows it down, and clearing it brings everything back.
+        val search = all(content(main), EditText::class.java).single()
+        val find = time {
+            search.setText("Profil 4999")
+            idle()
+        }
+        assertEquals(1, list.adapter.count)
+        search.setText("gw7.proxy.example")
+        idle()
+        assertTrue(list.adapter.count in 1..200)
+        search.setText("100% _weird_ 'input' \\ \"")
+        idle()
+        assertEquals(0, list.adapter.count)
+        search.setText("")
+        idle()
+        assertEquals(5000, list.adapter.count)
+
+        // Duplicate and delete in the middle of a large list.
+        list.onItemLongClickListener!!.onItemLongClick(list, null, 2500, list.adapter.getItemId(2500))
+        idle()
+        tap(sheet(), "Duplikat beserta cookie")
+        assertEquals(5001L, db.count())
+        list.onItemLongClickListener!!.onItemLongClick(list, null, 0, list.adapter.getItemId(0))
+        idle()
+        tap(sheet(), "Hapus profil")
+        tap(sheet(), "Hapus")
+        assertEquals(5000L, db.count())
+        assertEquals(5000, list.adapter.count)
+
+        // The whole set survives a backup round trip.
+        val out = ByteArrayOutputStream()
+        val export = time { Backup.export(ctx, out, "", {}) }
+        reset()
+        val import = time { Backup.importMerge(ctx, BufferedInputStream(ByteArrayInputStream(out.toByteArray())), "", {}) }
+        assertEquals(5000L, Db.get(ctx).count())
+
+        report("bulk_1000_ms=$first bulk_4000_with_300_proxies_ms=$second draw_5000_rows_ms=$draw search_ms=$find export_5000_ms=$export import_5000_ms=$import backup_bytes=${out.size()}")
+        assertTrue("creating 1000 profiles took $first ms", first < 10_000)
+        assertTrue("creating 4000 profiles took $second ms", second < 30_000)
+    }
+
+    // ---- the Rust core through JNI ----------------------------------------------------------------
+
+    /** A proxy in one of the accepted shapes, sometimes with a junk piece spliced in. */
+    private fun shapedProxy(rnd: Random): String {
+        fun <T> pick(vararg v: T) = v[rnd.nextInt(v.size)]
+        val scheme = pick("", "http://", "https://", "socks4://", "socks5://", "socks5h://", "SOCKS5://", "ftp://")
+        val host = pick("1.2.3.4", "gw.proxy.example", "a-b_c.example", "[2001:db8::1]", "[::1]", "localhost")
+        val port = pick("80", "1080", "65535", "1", "0", "65536", "8080")
+        val user = pick("user", "u%40x", "üser", "user-1_2", "")
+        val pass = pick("pass", "p:a:s:s", "p%3Aw", "😀", "")
+        var s = when (rnd.nextInt(6)) {
+            0 -> "$scheme$host:$port"
+            1 -> "$scheme$user:$pass@$host:$port"
+            2 -> "$scheme$host:$port:$user:$pass"
+            3 -> "$scheme$user:$pass:$host:$port"
+            4 -> "$scheme$host:$port@$user:$pass"
+            else -> "  $scheme$user@$host:$port/path?x=1  "
+        }
+        if (rnd.nextInt(4) == 0) {
+            val at = rnd.nextInt(s.length + 1)
+            s = s.substring(0, at) + junk(rnd, 3) + s.substring(at)
+        }
+        return s
+    }
+
+    @Test
+    fun nativeCoreSurvivesHostileProxyText() {
+        val rnd = Random(20261204)
+        var ok = 0
+        var bad = 0
+        var direct = 0
+        val n = 60_000
+        val took = time {
+            for (i in 0 until n) {
+                val s = when {
+                    i % 2000 == 0 -> junk(rnd, 20_000)
+                    i % 2 == 0 -> shapedProxy(rnd)
+                    else -> junk(rnd)
+                }
+                val r = Core.normalize(s)
+                assertNotNull("normalize returned null for ${s.take(80)}", r)
+                when {
+                    r.startsWith("ERR") -> bad++
+                    r.isEmpty() -> {
+                        direct++
+                        // Text must never be read as "no proxy" unless it is blank or says so.
+                        val t = s.trim { it.isWhitespace() }
+                        assertTrue("'${s.take(80)}' was read as no proxy", t.isEmpty() || t.equals("direct", true) || t.equals("none", true))
+                    }
+                    else -> {
+                        ok++
+                        assertEquals("canonical form is not stable for ${s.take(80)}", r, Core.normalize(r))
+                    }
+                }
+                if (i % 50 == 0) assertEquals(-1, Core.start(if (r.startsWith("ERR")) s else "definitely not a proxy $i"))
+            }
+        }
+        assertTrue("generator reached every outcome: ok=$ok bad=$bad direct=$direct", ok > 3000 && bad > 3000 && direct > 20)
+
+        // Stopping what is not running, and odd arguments, do nothing.
+        for (p in listOf(-5, 0, 1, 80, 65535, 65536, 70000, Int.MAX_VALUE, Int.MIN_VALUE)) Core.stop(p)
+        assertTrue(Core.check("not a proxy at all", 1).startsWith("ERR"))
+        assertTrue(Core.check("ftp://1.2.3.4:21", -100).startsWith("ERR"))
+
+        // Opening and closing many profiles in one session: every forwarder starts, and its port is free again afterwards.
+        val ports = HashSet<Int>()
+        val cycle = time {
+            repeat(400) { i ->
+                val port = Core.start(if (i % 2 == 0) "" else "socks5://user:pass@127.0.0.1:9")
+                assertTrue("forwarder $i did not start", port in 1..65535)
+                ports.add(port)
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 2000) }
+                Core.stop(port)
+                Core.stop(port)
+                val refused = try {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
+                    false
+                } catch (_: Exception) {
+                    true
+                }
+                assertTrue("port $port still open after stop", refused)
+            }
+        }
+        // Several profiles' forwarders alive at once.
+        val many = (0 until 64).map { Core.start("") }
+        assertTrue(many.all { it > 0 } && many.toSet().size == 64)
+        many.forEach { Core.stop(it) }
+        report("normalize_${n}_inputs_ms=$took ok=$ok rejected=$bad direct=$direct start_stop_400_ms=$cycle")
+    }
+
+    private fun readHead(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val b = try { input.read() } catch (_: Exception) { -1 }
+            if (b < 0) return if (buf.size() == 0) null else buf.toString("ISO-8859-1")
+            buf.write(b)
+            val s = buf.toByteArray()
+            val n = s.size
+            if (n >= 4 && s[n - 4].toInt() == 13 && s[n - 3].toInt() == 10 && s[n - 2].toInt() == 13 && s[n - 1].toInt() == 10) return buf.toString("ISO-8859-1")
+        }
+    }
+
+    /** A site: `/big` is a 300 KB file, anything else answers "ok". */
+    private inner class Origin {
+        val server = ServerSocket(0, 512)
+        val port get() = server.localPort
+        val hits = AtomicInteger()
+        val big = ByteArray(300_000).also { Random(11).nextBytes(it) }
+
+        init {
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val s = try { server.accept() } catch (_: Exception) { break }
+                    thread(isDaemon = true) {
+                        try {
+                            s.use {
+                                it.soTimeout = 15_000
+                                val head = readHead(it.getInputStream()) ?: return@use
+                                hits.incrementAndGet()
+                                val body = if (head.startsWith("GET /big")) big else "ok".toByteArray()
+                                it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                                it.getOutputStream().write(body)
+                                it.getOutputStream().flush()
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** An upstream HTTP proxy that notes what it is asked for and with which credentials. */
+    private inner class Upstream {
+        val server = ServerSocket(0, 512)
+        val port get() = server.localPort
+        val asked: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+        init {
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val c = try { server.accept() } catch (_: Exception) { break }
+                    thread(isDaemon = true) {
+                        try {
+                            c.use { client ->
+                                val head = readHead(client.getInputStream()) ?: return@use
+                                val lines = head.trim().split("\r\n")
+                                val target = java.net.URL(lines[0].split(' ')[1])
+                                asked.add(lines[0].split(' ')[1] + " " + (lines.firstOrNull { it.startsWith("Proxy-Authorization", true) } ?: "no-auth"))
+                                Socket(target.host, target.port).use { up ->
+                                    up.getOutputStream().write("GET ${target.file} HTTP/1.1\r\nHost: ${target.host}\r\nConnection: close\r\n\r\n".toByteArray())
+                                    up.getInputStream().copyTo(client.getOutputStream())
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun raw(port: Int, request: ByteArray, read: Boolean = true): String = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 5000)
+            s.soTimeout = 3000
+            try {
+                s.getOutputStream().write(request)
+                s.getOutputStream().flush()
+                // Tell the forwarder nothing more is coming, so it does not wait for the rest of a request.
+                s.shutdownOutput()
+            } catch (_: Exception) {
+                // The forwarder may hang up on nonsense before all of it is written.
+            }
+            if (read) try { s.getInputStream().readBytes().toString(Charsets.ISO_8859_1) } catch (_: Exception) { "" } else ""
+        }
+    } catch (e: Exception) {
+        "connect failed: $e"
+    }
+
+    private fun get(forwarder: Int, origin: Int, path: String) =
+        raw(forwarder, "GET http://127.0.0.1:$origin$path HTTP/1.1\r\nHost: 127.0.0.1:$origin\r\nConnection: close\r\n\r\n".toByteArray())
+
+    @Test
+    fun forwarderSurvivesHostileClientsAndStillFailsClosed() {
+        val origin = Origin()
+        val port = Core.start("")
+        assertTrue(port > 0)
+        assertTrue(get(port, origin.port, "/ping").endsWith("ok"))
+
+        val rnd = Random(77)
+        val hostile = time {
+            // Connect and leave.
+            repeat(400) { raw(port, ByteArray(0), read = false) }
+            // Random bytes.
+            repeat(300) { raw(port, ByteArray(1 + rnd.nextInt(4000)).also { b -> rnd.nextBytes(b) }) }
+            // A request head that never ends.
+            repeat(5) { assertFalse(raw(port, ByteArray(200_000) { 'A'.code.toByte() }).contains("200 OK")) }
+            // Requests that look almost right.
+            val almost = listOf(
+                "CONNECT \r\n\r\n", "CONNECT host:99999 HTTP/1.1\r\n\r\n", "CONNECT :443 HTTP/1.1\r\n\r\n", "CONNECT [::1 HTTP/1.1\r\n\r\n",
+                "CONNECT [] HTTP/1.1\r\n\r\n", "CONNECT [::1]:x HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\n\r\n", "GET http:// HTTP/1.1\r\n\r\n",
+                "GET http://@:80/ HTTP/1.1\r\n\r\n", "GET http://[::1/ HTTP/1.1\r\n\r\n", "GET http://é😀:80/ HTTP/1.1\r\n\r\n", "\r\n\r\n", " \r\n\r\n",
+                "GET\r\n\r\n", "GET http://127.0.0.1:0/ HTTP/1.1\r\n\r\n", "GET http://127.0.0.1:${origin.port}?x HTTP/1.1\r\n\r\n", "POST http://h:1/ HTTP/9.9\r\nContent-Length: -5\r\n\r\n",
+                "GET http://user:pa@ss@127.0.0.1:1/ HTTP/1.1\r\n\r\n", "OPTIONS * HTTP/1.1\r\n\r\n", "GET HTTP://127.0.0.1:1/ HTTP/1.1\r\n\r\n",
+            )
+            repeat(3) { for (a in almost) raw(port, a.toByteArray()) }
+            // Structured nonsense.
+            repeat(500) { raw(port, (junk(rnd, 12) + " " + junk(rnd, 12) + " " + junk(rnd, 6) + "\r\n" + junk(rnd, 30) + "\r\n\r\n").toByteArray()) }
+        }
+
+        // It still works: plain request, tunnel, and a large body.
+        assertTrue("forwarder stopped serving after hostile input", get(port, origin.port, "/ping").endsWith("ok"))
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 5000)
+            s.soTimeout = 8000
+            s.getOutputStream().write("CONNECT 127.0.0.1:${origin.port} HTTP/1.1\r\nHost: 127.0.0.1:${origin.port}\r\n\r\n".toByteArray())
+            assertTrue(readHead(s.getInputStream())!!.startsWith("HTTP/1.1 200"))
+            s.getOutputStream().write("GET /ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".toByteArray())
+            assertTrue(s.getInputStream().readBytes().toString(Charsets.ISO_8859_1).endsWith("ok"))
+        }
+
+        // Many downloads at once through the real forwarder.
+        val saved = ConcurrentHashMap<Int, ByteArrayOutputStream>()
+        val seq = AtomicInteger()
+        Downloads.targets = { _, _ ->
+            val b = ByteArrayOutputStream()
+            DownloadTarget(b, { saved[seq.incrementAndGet()] = b; null }, {})
+        }
+        val threads = 16
+        val each = 6
+        val done = CountDownLatch(threads)
+        val states = Collections.synchronizedList(ArrayList<Download>())
+        val parallel = time {
+            repeat(threads) { t ->
+                thread {
+                    repeat(each) { i ->
+                        val d = Download(t * 100 + i, 1, "f")
+                        Downloads.fetch(ctx, d, "http://127.0.0.1:${origin.port}/big", port, "UA", null, null, null, null)
+                        states.add(d)
+                    }
+                    done.countDown()
+                }
+            }
+            assertTrue("parallel downloads did not finish", done.await(120, TimeUnit.SECONDS))
+        }
+        assertEquals(threads * each, states.size)
+        assertTrue("failed downloads: ${states.filter { it.state != Download.State.Done }.map { it.error }}", states.all { it.state == Download.State.Done })
+        assertEquals(threads * each, saved.size)
+        for (b in saved.values) assertArrayEquals(origin.big, b.toByteArray())
+
+        // Idle half-open clients do not keep the forwarder from stopping.
+        val idleSockets = (0 until 80).map { Socket("127.0.0.1", port).also { s -> s.getOutputStream().write("GET http://".toByteArray()) } }
+        val stop = time { Core.stop(port) }
+        idleSockets.forEach { try { it.close() } catch (_: Exception) {} }
+        assertTrue("stopping took $stop ms", stop < 5000)
+        assertTrue(get(port, origin.port, "/ping").startsWith("connect failed"))
+
+        // Through an upstream proxy with a password, as a profile would.
+        val up = Upstream()
+        val chained = Core.start("http://user:p%40ss@127.0.0.1:${up.port}")
+        val viaUp = Download(900, 1, "f")
+        Downloads.fetch(ctx, viaUp, "http://127.0.0.1:${origin.port}/big", chained, "UA", null, null, null, null)
+        assertEquals(viaUp.error, Download.State.Done, viaUp.state)
+        assertEquals(1, up.asked.size)
+        assertTrue(up.asked[0], up.asked[0].startsWith("http://127.0.0.1:${origin.port}/big ") && up.asked[0].endsWith("Basic dXNlcjpwQHNz"))
+        Core.stop(chained)
+
+        // The profile's proxy is down: the download fails and the site is never contacted directly.
+        val dead = ServerSocket(0).use { it.localPort }
+        for (proxy in listOf("socks5://127.0.0.1:$dead", "http://127.0.0.1:$dead", "socks4://127.0.0.1:$dead", "https://user:pw@127.0.0.1:$dead")) {
+            val closed = Core.start(proxy)
+            assertTrue(closed > 0)
+            val before = origin.hits.get()
+            val d = Download(901, 1, "f")
+            Downloads.fetch(ctx, d, "http://127.0.0.1:${origin.port}/big", closed, "UA", null, null, null, null)
+            assertEquals("download through dead $proxy", Download.State.Failed, d.state)
+            assertEquals("the site was reached although $proxy is down", before, origin.hits.get())
+            Core.stop(closed)
+        }
+        report("hostile_clients_ms=$hostile parallel_${threads * each}_downloads_ms=$parallel stop_with_80_idle_clients_ms=$stop origin_hits=${origin.hits.get()}")
+        origin.server.close()
+        up.server.close()
+    }
+
+    // ---- parsers ----------------------------------------------------------------------------------
+
+    @Test
+    fun parsersTakeAnyText() {
+        val rnd = Random(4242)
+        val failures = ArrayList<String>()
+        fun must(what: String, input: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (failures.size < 20) failures.add("$what(${input.take(60)}): $t")
+            }
+        }
+        /** Importers may refuse text, but only in the ways their callers handle. */
+        fun mayRefuse(what: String, input: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (_: Exception) {
+            } catch (_: StackOverflowError) {
+            } catch (t: Throwable) {
+                if (failures.size < 20) failures.add("$what(${input.take(60)}): $t")
+            }
+        }
+        val sink = ArrayList<ByteArrayOutputStream>()
+        Downloads.targets = { _, _ -> ByteArrayOutputStream().let { b -> sink.add(b); DownloadTarget(b, { null }, {}) } }
+        val n = 25_000
+        val took = time {
+            for (i in 0 until n) {
+                val s = if (i % 1000 == 0) junk(rnd, 5000) else junk(rnd)
+                val t = junk(rnd, 8)
+                must("Sites.of", s) { Sites.of(s) }
+                must("hostOf", s) { CookieStore.hostOf(s) }
+                must("Bulk.home", s) { Bulk.home(s) }
+                must("Bulk.plan", s) { Bulk.plan(t, s, s, 3) { if (it.contains(':')) it else "ERR x" } }
+                must("fileName", s) {
+                    val name = Downloads.fileName(s, t, s)
+                    check(name.isNotEmpty() && !name.contains('/') && !name.contains('\\') && !name.startsWith(".") && name.length <= 130) { "unsafe name '$name'" }
+                }
+                must("clean", s) { Downloads.clean(s) }
+                must("maskProxy", s) { maskProxy(s) }
+                must("userAgent", s) { Desktop.effectiveUa(s, i % 2 == 0, t) }
+                must("fromSetCookie", s) { CookieText.fromSetCookie(s, t) }
+                must("size", s) { Downloads.size(rnd.nextLong()) }
+                mayRefuse("parseAny", s) { CookieText.parseAny(s, t) }
+                mayRefuse("fromJson", s) { CookieText.fromJson(s) }
+                if (i % 25 == 0) must("saveData", s) { Downloads.saveData(ctx, 1, "data:$s", t) }
+                if (i % 200 == 0) sink.clear()
+            }
+        }
+        // Shapes a cookie importer meets in practice, and some it should not.
+        val shaped = listOf(
+            "[1, null, true, \"x\", [], {}]", "[{\"name\":5,\"value\":{},\"domain\":null}]", "[{\"name\":\"a\"}]", "{\"cookies\":7}", "{\"name\":\"a\",\"value\":\"b\"}",
+            "[{\"name\":\"a\",\"value\":\"b\",\"domain\":\".x.com\",\"expirationDate\":\"soon\",\"sameSite\":7,\"secure\":\"yes\"}]",
+            "[{\"name\":\"a\",\"value\":\"b\",\"domain\":\".x.com\",\"expirationDate\":1e999}]", "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE", "\t\t\t\t\t\t\t\t\t\t",
+            ".x.com\tTRUE\t/\tTRUE\tnot-a-number\tname\tvalue", "a=b; c; =d; e=; ;;;", "=", ";", "\u0000", "[".repeat(200_000), "{\"a\":".repeat(100_000), "[" + "{},".repeat(200_000) + "{}]",
+            "a=" + "x".repeat(2_000_000),
+        )
+        for (s in shaped) mayRefuse("parseAny", s) { CookieText.parseAny(s, "x.com") }
+        Downloads.items.clear()
+        assertEquals("parsers threw on text input", emptyList<String>(), failures)
+        report("parser_fuzz_inputs=$n ms=$took shaped_cookie_inputs=${shaped.size}")
+    }
+
+    // ---- storage and backups ---------------------------------------------------------------------
+
+    @Test
+    fun largeAndDamagedDataDoNotBreakStorage() {
+        val db = Db.get(ctx)
+        val a = db.insert("A", "")
+
+        // A cookie jar far larger than one cursor row can hold.
+        val jar = (0 until 30_000).map { Ck("name$it", "v".repeat(150) + it + "é😀", ".site${it % 400}.example", expires = 1_900_000_000, secure = true) }
+        val json = CookieText.toJson(jar)
+        assertTrue("the jar should exceed 2 MB, is ${json.length}", json.length > 6_000_000)
+        val store = time { db.setJar(a, json, true) }
+        var back: Pair<String, Boolean>? = null
+        val load = time { back = db.jar(a) }
+        assertEquals(json.length, back!!.first.length)
+        assertEquals(json, back!!.first)
+        assertTrue(back!!.second)
+        db.setJar(a, "[]", false)
+        assertEquals("[]" to false, db.jar(a))
+        assertEquals(null, db.jar(999))
+
+        // Thousands of bookmarks and tabs.
+        val marks = time {
+            db.writableDatabase.beginTransaction()
+            for (i in 0 until 5000) db.addBookmark(if (i % 2 == 0) 0 else a, "Bookmark $i é😀", "https://site$i.example/path?q=$i")
+            db.writableDatabase.setTransactionSuccessful()
+            db.writableDatabase.endTransaction()
+            assertEquals(5000, db.bookmarks(a).size)
+        }
+        val tabs = (0 until 2000).map { SavedTab("https://site$it.example/" + "p".repeat(it % 300), "Tab $it") }
+        db.saveTabs(a, tabs, 1999)
+        assertEquals(2000, db.tabs(a).first.size)
+        assertEquals(1999, db.tabs(a).second)
+        // A page address of several megabytes is not stored at all: one row that size could not be read back.
+        val huge = "data:text/html;base64," + "z".repeat(3_000_000)
+        db.addBookmark(a, "huge", huge)
+        assertEquals(5000, db.bookmarks(a).size)
+        db.saveTabs(a, listOf(SavedTab("https://ok.example/", "ok"), SavedTab(huge, "huge"), SavedTab("https://shown.example/", "shown")), 2)
+        assertEquals(listOf("https://ok.example/", "https://shown.example/"), db.tabs(a).first.map { it.url })
+        assertEquals(1, db.tabs(a).second)
+        // Oversized profile fields are cut, so the profile list can always be read.
+        val fat = db.insert("n".repeat(5_000_000), "", "u".repeat(5_000_000), "h".repeat(5_000_000))
+        db.profile(fat)!!.let { assertTrue(it.name.length == 200 && it.ua.length == 1000 && it.home.length == Db.MAX_URL) }
+        db.query("").use { c -> var n = 0; while (c.moveToNext()) n++; assertEquals(2, n) }
+        assertEquals("a proxy longer than a row can hold counts as invalid", 1, Bulk.plan("p", "", "1.2.3.4:80\n" + "x".repeat(5000) + ":80", 0) { "http://$it" }.bad.size)
+
+        // A backup cut short or altered anywhere is refused or read, never fatal.
+        reset()
+        val small = Db.get(ctx)
+        repeat(30) { p ->
+            val id = small.insert("Akun $p", if (p % 2 == 0) "socks5://u:p@h$p.example:1080" else "")
+            small.setJar(id, CookieText.toJson((0 until 20).map { Ck("c$it", "v$p-$it", ".s$it.example", secure = true) }), false)
+            small.addBookmark(id, "B$p", "https://b$p.example/")
+        }
+        val rnd = Random(5)
+        var refused = 0
+        var read = 0
+        var tried = 0
+        for (password in listOf("", "s3cret")) {
+            val out = ByteArrayOutputStream()
+            Backup.export(ctx, out, password, {})
+            val good = out.toByteArray()
+            val variants = ArrayList<ByteArray>()
+            // Encrypted files cost a key derivation per attempt, so fewer of them are tried.
+            val scale = if (password.isEmpty()) 120 else 25
+            for (cut in 0 until good.size step maxOf(1, good.size / scale)) variants.add(good.copyOf(cut))
+            repeat(scale) { variants.add(good.clone().also { b -> val i = rnd.nextInt(b.size); b[i] = (b[i].toInt() xor (1 shl rnd.nextInt(8))).toByte() }) }
+            repeat(scale / 3) { variants.add(ByteArray(rnd.nextInt(5000)).also { b -> rnd.nextBytes(b) }) }
+            variants.add(good + good)
+            for (v in variants) {
+                tried++
+                for (attempt in listOf<(BufferedInputStream) -> Unit>(
+                    { Backup.kind(it, password) },
+                    { Backup.importMerge(ctx, it, password, {}) },
+                    { Backup.stageRestore(ctx, it, password, {}) },
+                )) {
+                    try {
+                        attempt(BufferedInputStream(ByteArrayInputStream(v)))
+                        read++
+                    } catch (_: Exception) {
+                        refused++
+                    }
+                }
+                File(ctx.filesDir, "restore").deleteRecursively()
+            }
+        }
+        assertTrue("damaged backups: refused=$refused read=$read", refused > 200)
+
+        // A staged restore without a database is discarded at start-up and leaves the device as it was.
+        val before = Db.get(ctx).count()
+        val staging = File(ctx.filesDir, "restore").apply { mkdirs() }
+        File(staging, "READY").writeText("1")
+        File(staging, "webview/Default").mkdirs()
+        Db.get(ctx).close()
+        Db::class.java.getDeclaredField("inst").apply { isAccessible = true }.set(null, null)
+        assertFalse(Backup.applyStaged(ctx))
+        assertFalse("the broken staged restore is still there", staging.exists())
+        assertEquals(before, Db.get(ctx).count())
+
+        // A crash report is kept once and then gone.
+        CrashLog.write(ctx, IllegalStateException("boom"), "main")
+        val crash = CrashLog.take(ctx)!!
+        assertTrue(crash, crash.startsWith("Prisma ") && crash.contains("IllegalStateException: boom"))
+        assertEquals(null, CrashLog.take(ctx))
+        report("jar_chars=${json.length} jar_store_ms=$store jar_load_ms=$load bookmarks_5000_ms=$marks damaged_backups_tried=$tried refused=$refused read=$read")
+    }
+
+    // ---- lifecycle races and random presses ---------------------------------------------------------
+
+    @Test
+    fun windowsThatOutliveTheirScreenDoNotCrash() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val main = controller.get()
+        val open = Sheet(main, "Masih terbuka", "x").show()
+        controller.pause().stop().destroy()
+        // What a background job does when it finishes after the screen is gone.
+        open.dismiss()
+        open.dismiss()
+        main.notice("Selesai", "x")
+        main.confirm("a", "b", "c") {}
+        main.actionSheet("a", "b", listOf(Choice("x") {}))
+        Sheet(main, "x").action("y") {}.cancel().show().dismiss()
+        idle()
+
+        // The crash report prompt appears on the next start and offers to copy it.
+        CrashLog.write(ctx, RuntimeException("previous run"), "main")
+        val again = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        assertTrue(texts(sheet()).contains("Aplikasi sempat tertutup sendiri"))
+        tap(sheet(), "Salin laporan")
+        val clip = (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(clip.contains("previous run"))
+        again.finish()
+    }
+
+    @Test
+    fun randomPressesOnEveryScreen() {
+        val db = Db.get(ctx)
+        repeat(40) { db.insert("Profil ${it + 1}", if (it % 3 == 0) "" else "socks5://u$it:p@h$it.proxy.example:1080", home = if (it % 2 == 0) "https://x.com" else "") }
+        repeat(30) { db.addBookmark(if (it % 2 == 0) 0 else 1, "B$it", "https://b$it.example/") }
+        repeat(25) { Downloads.items.add(Download(it, 1, "file$it.bin").apply { state = Download.State.values()[it % 4]; total = 1000; done = it * 40L }) }
+        CookieSources.open = { _, _ -> Monkey.FakeCookies(400) }
+        // "Tes proxy" starts a real network probe; everything else is fair game.
+        val skip = listOf("Tes proxy")
+        var presses = 0
+        val took = time {
+            for (seed in 1L..6L) {
+                if (db.count() < 5) repeat(10) { db.insert("Lagi $it", if (it % 2 == 0) "" else "http://10.0.0.$it:8080") }
+                val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+                idle()
+                presses += Monkey.run(main, 500, seed, skip)
+                dialog()?.dismiss()
+                main.finish()
+
+                if (db.count() == 0L) db.insert("Sisa", "")
+                val browser = Robolectric.buildActivity(BrowserActivity::class.java, Intent(ctx, BrowserActivity::class.java).putExtra("id", db.readableDatabase.compileStatement("SELECT MIN(_id) FROM profiles").simpleQueryForLong())).setup().get()
+                idle()
+                // Robolectric has no multi-profile WebView, so the browser shows its "update WebView" sheet. Close it and press on.
+                dialog()?.dismiss()
+                browser.onTrimMemory(80)
+                presses += Monkey.run(browser, 400, seed * 31, skip + listOf("Matikan proxy", "Nyalakan proxy", "Tutup profil"))
+                dialog()?.dismiss()
+                browser.finish()
+
+                if (db.count() == 0L) db.insert("Sisa", "")
+                val pid = db.readableDatabase.compileStatement("SELECT MIN(_id) FROM profiles").simpleQueryForLong()
+                val cookies = Robolectric.buildActivity(CookiesActivity::class.java, Intent(ctx, CookiesActivity::class.java).putExtra("id", pid).putExtra("url", if (seed % 2 == 0L) "https://x.com/home" else "")).setup().get()
+                idle()
+                presses += Monkey.run(cookies, 400, seed * 77, skip)
+                dialog()?.dismiss()
+                cookies.finish()
+                idle()
+            }
+        }
+        // A browser opened for a profile that no longer exists just closes.
+        if (db.count() == 0L) db.insert("Sisa", "")
+        val gone = Robolectric.buildActivity(BrowserActivity::class.java, Intent(ctx, BrowserActivity::class.java).putExtra("id", 987654L)).setup().get()
+        assertTrue(gone.isFinishing)
+        val none = Robolectric.buildActivity(CookiesActivity::class.java, Intent(ctx, CookiesActivity::class.java)).setup().get()
+        assertTrue(none.isFinishing)
+
+        // The cookie screen with a very large jar.
+        CookieSources.open = { _, _ -> Monkey.FakeCookies(20_000) }
+        val pid = db.readableDatabase.compileStatement("SELECT MIN(_id) FROM profiles").simpleQueryForLong()
+        var rows = 0
+        val big = time {
+            val cookies = Robolectric.buildActivity(CookiesActivity::class.java, Intent(ctx, CookiesActivity::class.java).putExtra("id", pid)).setup().get()
+            idle()
+            val list = all(content(cookies), ListView::class.java).single()
+            rows = list.adapter.count
+            var row: View? = null
+            for (i in 0 until rows) row = list.adapter.getView(i, row, list)
+            cookies.finish()
+        }
+        assertTrue("rows listed for 20000 cookies: $rows", rows > 0)
+        Downloads.items.clear()
+        report("monkey_presses=$presses monkey_ms=$took profiles_left=${db.count()} cookie_screen_20000_cookies_rows=$rows ms=$big")
+        assertTrue("the monkey pressed almost nothing ($presses)", presses > 2000)
+    }
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Host tests: Rust proxy chain, then the Robolectric suite (backup round-trips,
+# cookie-per-site logic, proxy switch) which also renders the screens to
+# app/build/shots/*.png in light and dark mode.
+set -e
+cd "$(dirname "$0")"
+rust_log="${TMPDIR:-/tmp}/prismacore-test.log"
+(cd core && cargo test > "$rust_log" 2>&1) || status=1
+grep -E "^test |test result|panicked|assertion|left:|right:" "$rust_log" || true
+# The same core as a library for this machine, so the stress tests can drive it through JNI.
+(cd core && cargo build --release 2>&1 | tail -1)
+export PRISMACORE_HOST_DIR="${CARGO_TARGET_DIR:-$PWD/core/target}/release"
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+"${GRADLE:-gradle}" --no-daemon -q :app:testDebugUnitTest "$@" || status=$?
+grep -hoE '<testsuite [^>]*failures="[0-9]+" errors="[0-9]+"|<testcase name="[^"]*"|<failure message="[^"]{0,400}' \
+    app/build/test-results/testDebugUnitTest/*.xml
+# Timings and counts printed by the stress tests.
+grep -ho "STRESS [^<]*" app/build/test-results/testDebugUnitTest/*.xml || true
+exit "${status:-0}"

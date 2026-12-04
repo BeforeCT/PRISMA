@@ -1,0 +1,195 @@
+# Prisma: catatan serah terima
+
+Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, lalu `README.md`.
+
+## Apa ini
+
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.7.4 (`versionCode 13`), APK arm64 sekitar 1,6 MB.
+
+Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
+
+1. Proxy per profil, semua format umum, dengan atau tanpa sandi, bisa dinyalakan dan dimatikan.
+2. Editor cookie seperti ekstensi Cookie-Editor, dengan pengambilan cookie per situs.
+3. Lancar dengan 1000+ profil.
+4. Inti jaringan ditulis dengan Rust.
+5. Ekspor dan impor untuk pindah perangkat tanpa kehilangan sesi.
+6. Antarmuka bergaya Cupertino, terang dan gelap, tetap kecil.
+7. Banyak tab per profil.
+8. Bookmark.
+9. Nama dan ikon baru.
+10. Mode desktop.
+12. Buat massal dengan jumlah, tanpa proxy, dan halaman awal; uji tekan dan audit crash (0.7.0); snapshot dan layar cookie bertahap (0.7.1 sampai 0.7.3). Daftar uji di ponsel: `UJI-PONSEL.md`.
+11. Unduhan berkas, dan "fitur penting lain": menu tahan-lama pada tautan, cari di halaman, video layar penuh, tab diingat, bagikan.
+
+Pemilik berbahasa Indonesia. Balas dalam bahasa Indonesia.
+
+## Batasan yang harus dijaga
+
+- **Jangan ganti `applicationId` (`app.lite.container`) atau kunci tanda tangan rilis (`prisma.jks`).** ID paket itu peninggalan nama lama aplikasi; isinya tidak penting, tetapi harus tetap sama. Kalau salah satunya berubah, pembaruan tidak bisa dipasang di atas versi lama dan pengguna kehilangan semua profil. Lihat "Kunci tanda tangan" di bawah.
+- **Jangan tambah dependensi runtime.** Satu-satunya adalah `androidx.webkit:webkit:1.12.1`. Tidak ada AppCompat, Material, Compose, atau pustaka JSON. Seluruh UI digambar sendiri di `Ui.kt`. Ukuran APK adalah fitur.
+- **Setiap perubahan skema basis data butuh migrasi** di `Db.onUpgrade`, dan uji `oldDatabaseGainsProxySwitchAndOldBackupDefaultsToOn` harus tetap lulus. Skema sekarang versi 5.
+- **Format cadangan harus tetap bisa membaca berkas lama** (gzip polos dan `LCB1` dari 0.1, ZIP dan `LCB2` dari 0.3+).
+- Naikkan `versionCode` di setiap rilis.
+
+## Susunan kode
+
+| Berkas | Isi |
+| --- | --- |
+| `core/src/parse.rs` | Pengurai string proxy (semua format) |
+| `core/src/net.rs` | Penerus HTTP lokal ke proxy hulu HTTP/SOCKS4/SOCKS5, gagal tertutup (502) |
+| `core/src/lib.rs` | Jembatan JNI |
+| `core/tests/chain.rs` | Uji rantai proxy ujung ke ujung |
+| `app/.../Core.kt` | Deklarasi JNI |
+| `app/.../Db.kt` | SQLite: `profiles`, `hosts`, `jar`, `trash`, `bookmarks`; objek `Desktop` |
+| `app/.../Cookies.kt` | `CookieEngine` (antarmuka ke WebView), `CookieStore`, `CookieText` (JSON Cookie-Editor, Netscape, header), `Sites` |
+| `app/.../Backup.kt` | Ekspor, impor gabung, pemulihan penuh bertahap, enkripsi AES-GCM berbingkai |
+| `app/.../Ui.kt` | Sistem desain: palet, tipografi, ikon vektor (`Glyph`), `Sheet`, sakelar |
+| `app/.../MainActivity.kt` | Daftar profil, edit profil, cadangan |
+| `app/.../BrowserActivity.kt` | Browser: tab, proxy, bookmark, mode desktop |
+| `app/.../CookiesActivity.kt` | Layar cookie per situs |
+| `app/.../Downloads.kt` | Unduhan lewat penerus profil, tautan `blob:` dan `data:`, penamaan berkas |
+| `app/src/test/.../BackupTest.kt` | Cadangan, migrasi, bookmark, user agent desktop |
+| `app/src/test/.../CookieFlowTest.kt` | Alur cookie lewat `CookieStore` dengan penyimpan cookie tiruan |
+| `app/src/test/.../DownloadTest.kt` | Unduhan terhadap server dan proxy sungguhan di host |
+| `app/src/test/.../StressTest.kt` | Uji tekan: 5000 profil lewat layar, fuzz inti Rust lewat JNI, klien nakal ke penerus, cadangan rusak, ketukan acak |
+| `app/src/test/.../OldAndroidTest.kt` | Layar dan penyimpanan di Android 8, 9, dan 11 tiruan |
+| `app/src/test/.../Monkey.kt` | Helper bersama untuk ketukan acak |
+| `core/tests/fuzz.rs` | Fuzz pengurai proxy |
+| `app/src/test/.../ScreensTest.kt` | Uji layar dan render PNG ke `app/build/shots/` |
+| `tools/` | Server SOCKS5 uji dan skrip emulator (lihat "Yang sudah dicoba dan gagal") |
+| `shots/` | Render layar dan ikon dari build terakhir |
+| `dist/` | APK rilis terakhir |
+
+## Keputusan desain dan alasannya
+
+- **WebView sistem dengan multi-profil androidx (`p<id>`).** Isolasi cookie dan storage diberikan WebView. Membawa mesin browser sendiri akan menambah puluhan MB.
+- **Penerus HTTP lokal di Rust, satu per profil yang terbuka.** WebView tidak bisa autentikasi SOCKS, jadi WebView diarahkan ke `127.0.0.1:<port>` dan Rust meneruskan ke proxy hulu.
+- **Hanya satu profil hidup pada satu waktu.** Penggantian proxy WebView berlaku untuk seluruh proses. `owner` di `BrowserActivity.teardown()` mencegah activity yang terlambat dihancurkan menghapus proxy profil berikutnya.
+- **Cadangan membawa berkas data WebView**, bukan cookie saja. Sesi banyak situs tersimpan di localStorage dan IndexedDB. Pemulihan penuh ditulis ke folder sementara lalu ditukar saat proses mulai (`App.onCreate` → `Backup.applyStaged`), supaya tidak menyentuh berkas yang sedang dibuka WebView.
+- **AES-GCM berbingkai 64 KB**, karena GCM sekali jalan menahan seluruh berkas di memori.
+- **`Sites.of` memakai heuristik**, bukan daftar public suffix, demi ukuran.
+- **Cookie dibaca lewat `CookieManager.getCookieInfo`.** WebView menulis `domain=` untuk semua cookie: titik di depan berarti cookie domain, tanpa titik berarti host-only. Salah membaca ini adalah penyebab sesi hilang di 0.1.
+- **`CookieEngine` dan `CookieSources.open`** ada supaya logika cookie dan layarnya bisa diuji tanpa WebView.
+- **Mode desktop** = user agent Chrome desktop dengan versi WebView perangkat, client hints `mobile=false` bila didukung, dan viewport 1280 lewat JavaScript.
+- **Bookmark dengan `pid = 0`** tampil di semua profil.
+- **Unduhan diambil aplikasi sendiri** (`HttpURLConnection` ke penerus di `127.0.0.1`), bukan `DownloadManager`, karena `DownloadManager` berjalan di luar aplikasi dengan IP asli perangkat dan tanpa cookie profil. Pengalihan diikuti manual supaya tiap lompatan mendapat cookie situsnya. Tautan `blob:` hanya ada di dalam halaman, jadi halaman diminta menyerahkan byte-nya lewat jembatan JavaScript `PrismaDl`; setiap panggilan butuh token acak yang hanya diketahui aplikasi. Skrip `HOOK_JS` menyimpan beberapa blob terakhir karena banyak halaman mencabut tautan blob sebelum aplikasi sempat membacanya.
+- **Tidak ada izin penyimpanan.** Android 10+ menulis ke `Download/Prisma` lewat MediaStore; Android 8 dan 9 menulis ke folder aplikasi di penyimpanan bersama dan membukanya lewat `FileProvider`.
+
+## Ketahanan terhadap crash
+
+Inti Rust dibangun dengan `panic = "abort"`, jadi panic apa pun di Rust mematikan seluruh aplikasi. Karena itu masukan pengguna ke Rust harus selalu berakhir sebagai `Err`, dan `core/tests/fuzz.rs` beserta `StressTest` menjaganya. `test.sh` juga membangun inti untuk mesin host dan memuatnya lewat JNI di `StressTest`; pustaka native hanya bisa dimuat di satu lingkungan Robolectric, jadi **hanya `StressTest` yang boleh menyentuh `Core`**.
+
+Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
+
+- `Sheet.show()` dan `dismiss()` tidak melakukan apa-apa kalau activity sudah selesai. Pekerjaan latar (ekspor, impor) bisa selesai setelah layarnya hilang.
+- `onRenderProcessGone` di `BrowserActivity` mengembalikan `true` dan membuang semua WebView profil. Tanpa itu Android mematikan aplikasi saat proses halaman WebView mati. Halaman yang mematikannya tiga kali dalam 30 detik tidak dimuat lagi.
+- `onTrimMemory` melepas WebView tab latar saat memori sistem menipis.
+- `BrowserActivity` ber-`launchMode="singleTop"`, `MainActivity.open` menahan ketukan ganda, dan `onResume` menutup profil yang sudah kehilangan rute proxy. Dua profil hidup bersamaan berarti salah satunya berjalan lewat rute yang salah.
+- `Backup.applyStaged` memindahkan data lama ke samping dan mengembalikannya kalau pemulihan gagal; `App.onCreate` menangkap sisanya. Kegagalan di sini terulang di setiap pembukaan aplikasi.
+- `Backup.stageRestore` menolak basis data dari versi skema yang lebih baru.
+- `Db.jar` dibaca per potongan, dan panjang nama, proxy, user agent, halaman awal, bookmark, dan tab dibatasi. Satu baris yang dibaca lewat cursor tidak bisa melebihi kira-kira 2 MB.
+- Alamat yang diteruskan lewat `Intent` atau papan klip dibatasi; halaman `data:` bisa berukuran megabyte.
+- `parse::valid_host` membatasi karakter nama host proxy, dan penerus menolak baris permintaan berisi karakter kontrol.
+- `CookieStore.snapshotSoon` (dipakai saat profil dijeda) membaca cookie per host dalam potongan waktu pendek di thread utama, karena daftar host tumbuh dengan setiap alamat yang dimuat halaman dan bisa mencapai ribuan. Siapa pun yang membaca `Db.jar` harus melakukannya di dalam `CookieStore.whenIdle { }`, yang menunggu potongan terakhir tanpa menahan layar (duplikat profil dan `runJob` sudah begitu). Layar cookie memakai jalur yang sama lewat `CookieSource.load` dan menampilkan "Memuat cookie…" selama pembacaan belum selesai.
+- `CrashLog` menyimpan jejak crash Kotlin terakhir ke `files/last-crash.txt` dan menawarkannya untuk disalin pada pembukaan berikutnya. Crash di Rust atau di proses WebView tidak tercatat di sana.
+- Tema dasar di `values/` adalah `Theme.DeviceDefault.Light`; `DayNight` hanya ada sejak Android 10 dan dipakai lewat `values-v29/`.
+
+`gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
+
+## Status verifikasi
+
+Lulus di host (jalankan `sh test.sh`): Rust 8 + 2 fuzz, `BackupTest` 19, `CookieFlowTest` 8, `DownloadTest` 7, `OldAndroidTest` 6 (dua uji di tiga versi Android), `ScreensTest` 8, `StressTest` 7.
+
+Dikonfirmasi pemilik di ponsel: proxy berfungsi (v0.1); 0.5.0 terpasang dan membuka situs, dengan nama baru dan tombol bintang tampil (tangkapan layar pemilik).
+
+**Belum pernah dijalankan di perangkat Android sungguhan:**
+
+- Pemulihan penuh ("Pulihkan semuanya"): tata letak `app_webview` dan mulai ulang proses.
+- Pembacaan cookie lewat `getCookieInfo` pada WebView nyata.
+- Tab dan `onCreateWindow`.
+- Bookmark dan tombol bintang.
+- Mode desktop: apakah situs benar-benar menyajikan versi desktop.
+- Unduhan: penyimpanan lewat MediaStore, unduhan HTTPS lewat penerus Rust, dan jalur `blob:` (jembatan JavaScript dan `HOOK_JS`) pada WebView nyata.
+- Menu tahan-lama, cari di halaman, video layar penuh, pemulihan tab.
+- Ikon di launcher dan blur lembar (API 31+).
+
+Laporan pemilik di v0.1 bahwa ekspor/impor menghilangkan sesi sudah diperbaiki di 0.3.0, tetapi perbaikannya belum dikonfirmasi di ponsel. Tanyakan hasil tesnya lebih dulu.
+
+## Yang sudah dicoba dan gagal
+
+- **Emulator Android tanpa KVM.** Image `google_apis` boot sekali dalam 12 menit lalu Play Services ANR dan aplikasi dimatikan. Image `aosp_atd` dan `default` android-35 tidak pernah selesai boot. Jangan diulang di mesin tanpa `/dev/kvm`. Di mesin dengan KVM, `tools/emulator_test.sh` bisa dipakai.
+- **Membaca SQLite Cookies milik Chromium langsung.** Pemetaan nama profil ke folder dan penguncian berkasnya tidak diketahui.
+- **Blur sungguhan di belakang bilah mengambang.** Terlalu berat. Hanya blur jendela lembar yang dipakai.
+
+## Cara membangun
+
+Butuh JDK 17, Android SDK (platform 35, build-tools 35.0.0), NDK 27.2.12479018, Gradle 8.10.2, Rust dengan target `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`, dan `cargo-ndk`.
+
+```sh
+export ANDROID_HOME=/path/android-sdk
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
+export GRADLE=/path/gradle-8.10.2/bin/gradle   # atau gradle di PATH
+
+sh test.sh    # uji host, juga merender layar ke app/build/shots/
+sh build.sh   # APK rilis ke dist/
+```
+
+Uji Robolectric mengunduh android-all dari Maven pada jalan pertama, jadi butuh jaringan.
+
+## Kunci tanda tangan
+
+Kunci rilis **tidak ada di repositori**. Dua berkas ini disimpan pemilik proyek dan disalin ke akar proyek sebelum `sh build.sh`; keduanya ada di `.gitignore`:
+
+- `prisma.jks`: keystore. Sampai 0.7.3 berkas ini bernama `litecontainer.jks`; isinya sama, hanya namanya yang diganti.
+- `keystore.properties`: empat baris `storeFile`, `storePassword`, `keyAlias`, `keyPassword`.
+
+Yang perlu diketahui:
+
+- SHA-256 berkas keystore: `87d705d14fd060483b68afbb1f19189f4cca7e5ca6c74d961aad8e74fe16ae50`
+- SHA-256 sertifikat pada APK rilis: `aaa03b4fa2c04dcf14b952ccc16977e5dd4acb410588301fab388e7c8e8635a3`
+- Tanpa `keystore.properties`, `build.sh` berhenti dengan pesan galat. `NEW_KEY=1 sh build.sh` membuat kunci baru beserta `keystore.properties`-nya, tetapi APK hasilnya tidak bisa menimpa pemasangan resmi: pengguna harus mengekspor cadangan, mencopot aplikasi, memasang yang baru, lalu memulihkan. APK dari GitHub Actions dibuat dengan cara ini.
+- Setelah membangun, cocokkan sertifikatnya: `apksigner verify --print-certs dist/app-arm64-v8a-release.apk`.
+
+## APK acuan
+
+Aplikasi yang digantikan, `ContainerBrowser-1.7-pro-cookie3.apk` (sekitar 32 MB, SHA-256 `5b92e072117790ea047b7910b2f56adbfceac4aea68643813fef14e4d2bde6cb`), ada di workspace asal pada `sources/` dan juga tidak ikut arsip. Berkas itu milik pihak ketiga dan hanya dipakai sebagai pembanding fitur dan ukuran; tidak ada kodenya yang dipakai di proyek ini dan tidak diperlukan untuk membangun.
+
+## Prosedur kerja
+
+Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama pengembangan ada di bagian ini dan di skrip `build.sh`, `test.sh`, dan `tools/`.
+
+### Menambah fitur
+
+1. Ubah kode. Untuk UI, pakai komponen di `Ui.kt` (`Sheet`, `field`, `toggleRow`, `iconButton`, `Glyph`); jangan menambah pustaka.
+2. Kalau menyentuh basis data: naikkan versi di `Db`, tambah langkah di `onUpgrade`, ikutkan kolom baru di `Backup.export` dan `importMerge`, dan di "Duplikat" pada `MainActivity`.
+3. Tambah uji: logika dan cadangan di `BackupTest`, alur cookie di `CookieFlowTest`, layar di `ScreensTest` (tambahkan juga `shot(...)` supaya layar baru ikut dirender).
+4. `sh test.sh`, lalu lihat PNG di `app/build/shots/` dalam mode terang dan gelap. Periksa teks terpotong dan kontras.
+
+### Merilis
+
+1. Naikkan `versionCode` dan `versionName` di `app/build.gradle.kts`.
+2. `sh test.sh` harus lulus semua, dan `gradle :app:lintRelease` tanpa galat.
+3. `sh build.sh`. Hasilnya di `dist/`: `app-arm64-v8a-release.apk` (untuk hampir semua ponsel), `app-armeabi-v7a-release.apk`, `app-x86_64-release.apk`, `app-universal-release.apk`.
+4. Periksa hasil: `aapt2 dump badging dist/app-arm64-v8a-release.apk` (versi dan label) dan `apksigner verify --print-certs` (sertifikat harus sama dengan di atas).
+5. Salin render ke `shots/`: `rm -rf shots && mkdir shots && cp app/build/shots/*.png shots/`.
+6. Unggah untuk pemilik: `curl -F "file=@dist/app-arm64-v8a-release.apk" https://upload.gofile.io/uploadfile`; tautan ada di `downloadPage` pada jawaban JSON. Kirim arm64 dan universal.
+7. Bersihkan: `rm -rf app/build .gradle build .kotlin local.properties`.
+8. Laporkan terpisah mana yang lulus di host dan mana yang belum dicoba di ponsel.
+
+### Alat di `tools/`
+
+- `socks5_test_server.py PORT USER PASS`: server SOCKS5 dengan autentikasi, mencetak satu baris per koneksi. Dipakai untuk memastikan lalu lintas profil benar-benar lewat proxy.
+- `emulator_seed.py FILE.sql`: membuat SQL berisi 1000 profil untuk uji kelancaran daftar.
+- `emulator_test.sh`: memasang APK di emulator dan menjalankan uji asap. Hanya berguna di mesin dengan KVM.
+
+### Menguji di ponsel (belum bisa dilakukan agen)
+
+Minta pemilik menjalankan dan melaporkan: login di satu profil lalu "Pulihkan semuanya" di ponsel lain; salin cookie sebagai JSON dan tempel ke Cookie-Editor; buka tautan yang membuat tab baru; mode desktop di situs yang punya tampilan seluler berbeda; "Cek IP di tab baru" dengan proxy menyala dan mati.
+
+## Ide lanjutan yang belum dikerjakan
+
+- Folder atau urutan manual untuk bookmark.
+- Unduhan yang berlanjut setelah profil ditutup, dan melanjutkan unduhan yang terputus.
+- Riwayat penjelajahan per profil.
+- Izin situs (kamera, mikrofon, lokasi); sekarang semuanya ditolak.
+- Grup atau label profil.
