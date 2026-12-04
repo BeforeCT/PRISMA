@@ -777,6 +777,10 @@ class BackupTest {
         assertEquals(fp.getString("seed"), settings(Web.guardScript(ctx, seedOne, true, "UTC", true)!!).getString("seed"))
         assertTrue(fp.getString("seed") != settings(Web.guardScript(ctx, db.profile(two)!!.fpSeed, false, "", true)!!).getString("seed"))
         assertTrue(fp.getString("key") != fp.getString("seed") && fp.getString("key").length == 16)
+        // Each tab remembers its own mode.
+        db.saveTabs(one, listOf(SavedTab("https://d.example/", "D", true), SavedTab("https://m.example/", "M"), SavedTab("https://d2.example/", "D2", true)), 1)
+        assertEquals(listOf(true, false, true), db.tabs(one).first.map { it.desktop })
+        assertEquals(1, db.tabs(one).second)
         val kept = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
         wipe()
         db = Db.get(ctx)
@@ -792,8 +796,16 @@ class BackupTest {
                 "home TEXT NOT NULL DEFAULT '', last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0)"
         )
         old.execSQL("INSERT INTO profiles(name, proxy) VALUES('Lama', 'http://h:1')")
-        old.execSQL("INSERT INTO profiles(name, proxy) VALUES('Lama 2', '')")
+        old.execSQL("INSERT INTO profiles(name, proxy, desktop) VALUES('Lama 2', '', 1)")
+        old.execSQL("CREATE TABLE tabs(pid INTEGER NOT NULL, pos INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pid, pos)) WITHOUT ROWID")
+        old.execSQL("INSERT INTO tabs(pid, pos, url, title) VALUES(1, 0, 'https://a.example/', 'a'), (2, 0, 'https://b.example/', 'b'), (2, 1, 'https://c.example/', 'c')")
         db.onUpgrade(old, 5, Db.VERSION)
+        // Desktop mode used to belong to the profile; its open tabs take it over.
+        old.rawQuery("SELECT pid, desktop FROM tabs ORDER BY pid, pos", null).use {
+            val seen = ArrayList<String>()
+            while (it.moveToNext()) seen.add("${it.getInt(0)}:${it.getInt(1)}")
+            assertEquals(listOf("1:0", "2:1", "2:1"), seen)
+        }
         old.rawQuery("SELECT name, tz_on, tz, fp_on, fp_seed FROM profiles ORDER BY _id", null).use {
             assertTrue(it.moveToFirst())
             assertEquals("Lama", it.getString(0))

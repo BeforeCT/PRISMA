@@ -376,7 +376,7 @@ class MainActivity : Activity() {
         val (fpRow, fpOn) = toggleRow("Sidik jari acak", p?.fpOn ?: false)
         // The zone found by "Tes proxy" in this sheet, stored with the profile when it is saved.
         var testedZone = ""
-        val (desktopRow, desktop) = toggleRow("Mode desktop", p?.desktop ?: false)
+        val (desktopRow, desktop) = toggleRow("Tab baru dalam mode desktop", p?.desktop ?: false)
         val home = field(Db.DEFAULT_HOME, p?.home ?: "")
         val result = text("", Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(8), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
         val sheet = Sheet(this, if (p == null) "Profil baru" else "Edit profil")

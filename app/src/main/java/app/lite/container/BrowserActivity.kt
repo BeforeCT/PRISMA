@@ -55,7 +55,7 @@ import java.util.concurrent.Executor
  * forwarder chains to the profile's own proxy.
  */
 class BrowserActivity : Activity() {
-    private class Tab(var url: String, var title: String = "", var web: WebView? = null, var lastUsed: Long = 0)
+    private class Tab(var url: String, var title: String = "", var web: WebView? = null, var lastUsed: Long = 0, /** Shown as a desktop site. */ var desktop: Boolean = false)
 
     private lateinit var profile: Profile
     private lateinit var db: Db
@@ -330,7 +330,7 @@ class BrowserActivity : Activity() {
         if (saved.isEmpty()) {
             newTab(home)
         } else {
-            saved.take(MAX_TABS).forEach { tabs.add(Tab(it.url, it.title)) }
+            saved.take(MAX_TABS).forEach { tabs.add(Tab(it.url, it.title, desktop = it.desktop)) }
             select(active.coerceIn(0, tabs.size - 1))
         }
     }
@@ -358,7 +358,7 @@ class BrowserActivity : Activity() {
                 androidx.webkit.WebSettingsCompat.setSafeBrowsingEnabled(this, false)
             }
         }
-        applyDesktop(w)
+        applyDesktop(w, tab.desktop)
         // Blob downloads: pages hand their bytes to the bridge, and the hook keeps blobs that pages revoke early.
         w.addJavascriptInterface(Downloads.Bridge(this), Downloads.BRIDGE)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -396,12 +396,12 @@ class BrowserActivity : Activity() {
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
-                if (profile.desktop) view.evaluateJavascript(Desktop.VIEWPORT_JS, null)
+                if (tab.desktop) view.evaluateJavascript(Desktop.VIEWPORT_JS, null)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 tab.url = url
-                if (profile.desktop) view.evaluateJavascript(Desktop.VIEWPORT_JS, null)
+                if (tab.desktop) view.evaluateJavascript(Desktop.VIEWPORT_JS, null)
                 // Remember where this page's cookies live so the cookie editor and the backup find them.
                 store?.note(url)
             }
@@ -424,7 +424,8 @@ class BrowserActivity : Activity() {
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                 // Only a tap may open a tab; scripted pop-ups are dropped.
                 if (!isUserGesture || destroyed || tabs.size >= MAX_TABS) return false
-                val child = Tab("")
+                // A page opened from this one looks like this one.
+                val child = Tab("", desktop = tab.desktop)
                 child.web = try {
                     createWeb(child)
                 } catch (_: RuntimeException) {
@@ -671,15 +672,15 @@ class BrowserActivity : Activity() {
     }
 
     /** Sets the user agent (and, where WebView allows, its client hints) for mobile or desktop mode. */
-    private fun applyDesktop(w: WebView) {
+    private fun applyDesktop(w: WebView, desktop: Boolean) {
         val s = w.settings
-        val ua = Desktop.effectiveUa(profile.ua, profile.desktop, android.webkit.WebSettings.getDefaultUserAgent(this))
+        val ua = Desktop.effectiveUa(profile.ua, desktop, android.webkit.WebSettings.getDefaultUserAgent(this))
         s.userAgentString = ua.ifEmpty { null }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             try {
                 val now = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(s)
-                val meta = androidx.webkit.UserAgentMetadata.Builder(now).setMobile(!profile.desktop)
-                if (profile.desktop) meta.setPlatform("Linux").setModel("")
+                val meta = androidx.webkit.UserAgentMetadata.Builder(now).setMobile(!desktop)
+                if (desktop) meta.setPlatform("Linux").setModel("")
                 androidx.webkit.WebSettingsCompat.setUserAgentMetadata(s, meta.build())
             } catch (_: RuntimeException) {
                 // Client hints stay as they were; the user-agent string above still applies.
@@ -687,12 +688,18 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /**
+     * Switches the tab on screen between the desktop and the mobile site. Other tabs keep their own
+     * mode; what new tabs start with is set in the profile's edit sheet.
+     */
     private fun setDesktop(on: Boolean) {
-        db.setDesktop(profile.id, on)
-        profile = db.profile(profile.id) ?: return
-        for (tab in tabs) tab.web?.let { applyDesktop(it) }
-        web?.reload()
-        toast(if (on) "Mode desktop menyala" else "Mode desktop mati")
+        val tab = tabs.getOrNull(current) ?: return
+        tab.desktop = on
+        tab.web?.let {
+            applyDesktop(it, on)
+            it.reload()
+        }
+        toast(if (on) "Mode desktop menyala di tab ini" else "Tab ini kembali ke tampilan seluler")
     }
 
     private fun isCurrent(tab: Tab) = tabs.getOrNull(current) === tab
@@ -761,7 +768,7 @@ class BrowserActivity : Activity() {
             toast("Paling banyak $MAX_TABS tab per profil. Tutup tab lain dulu.")
             return
         }
-        tabs.add(Tab(url))
+        tabs.add(Tab(url, desktop = profile.desktop))
         select(tabs.size - 1)
     }
 
@@ -992,7 +999,7 @@ class BrowserActivity : Activity() {
         Choice("Bookmark") { bookmarkSheet() },
         Choice("Unduhan") { downloadSheet() },
         Choice("Cari di halaman") { openFind() },
-        Choice(if (profile.desktop) "Kembali ke tampilan seluler" else "Mode desktop") { setDesktop(!profile.desktop) },
+        Choice(if (tabs.getOrNull(current)?.desktop == true) "Kembali ke tampilan seluler" else "Mode desktop") { setDesktop(tabs.getOrNull(current)?.desktop != true) },
         Choice("Halaman awal") { go(home) },
         Choice("Salin alamat") { copy(pageUrl(), "Alamat disalin") },
         Choice("Bagikan halaman") { share(pageUrl()) },
@@ -1019,7 +1026,7 @@ class BrowserActivity : Activity() {
         for (tab in tabs) tab.web?.url?.takeIf { it.isNotEmpty() }?.let { store?.note(it) }
         store?.snapshotSoon(web?.url)
         // Remember the open tabs for next time.
-        val open = tabs.map { SavedTab(it.web?.url ?: it.url, it.title) }
+        val open = tabs.map { SavedTab(it.web?.url ?: it.url, it.title, it.desktop) }
         val keep = open.filter { it.url.startsWith("http://") || it.url.startsWith("https://") }
         db.saveTabs(profile.id, keep, keep.indexOf(open.getOrNull(current)))
     }

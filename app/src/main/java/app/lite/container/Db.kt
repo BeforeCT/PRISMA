@@ -14,7 +14,7 @@ class Profile(
     val home: String,
     /** False when the user switched the proxy off; the proxy string is kept. */
     val proxyOn: Boolean = true,
-    /** Ask sites for their desktop version. */
+    /** New tabs of this profile start in desktop mode. Each tab can then be switched on its own. */
     val desktop: Boolean = false,
     /** Show pages the clock of the place the proxy is in, not the device's. */
     val tzOn: Boolean = false,
@@ -180,7 +180,7 @@ object Bulk {
     }
 }
 
-class SavedTab(val url: String, val title: String)
+class SavedTab(val url: String, val title: String, /** Shown as a desktop site. */ val desktop: Boolean = false)
 
 class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) {
     /** Shown in every profile. */
@@ -213,7 +213,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         private val seeds = java.security.SecureRandom()
 
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 7
+        const val VERSION = 8
         private const val JAR_CHUNK = 200_000
         /**
          * Longest address kept as a bookmark or remembered tab. One row read back
@@ -224,7 +224,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         const val MAX_PROXY = 2000
         private const val TABS =
             "CREATE TABLE IF NOT EXISTS tabs(pid INTEGER NOT NULL, pos INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, " +
-                "active INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pid, pos)) WITHOUT ROWID"
+                "active INTEGER NOT NULL DEFAULT 0, desktop INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pid, pos)) WITHOUT ROWID"
         private const val BOOKMARKS =
             "CREATE TABLE IF NOT EXISTS bookmarks(_id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, UNIQUE(pid, url))"
     }
@@ -261,6 +261,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.execSQL("ALTER TABLE profiles ADD COLUMN fp_seed INTEGER NOT NULL DEFAULT 0")
             // Every existing profile gets a number of its own.
             db.execSQL("UPDATE profiles SET fp_seed = random()")
+        }
+        // Desktop mode moved from the profile to each tab. Tabs already open keep what their profile had.
+        // (A database older than 5 has just been given the tabs table in its new form.)
+        if (oldVersion in 5..7) {
+            db.execSQL("ALTER TABLE tabs ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE tabs SET desktop = IFNULL((SELECT desktop FROM profiles WHERE profiles._id = tabs.pid), 0)")
         }
     }
 
@@ -400,7 +406,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.delete("tabs", "pid = ?", arrayOf(pid.toString()))
             val current = list.getOrNull(active)
             list.filter { it.url.length <= MAX_URL }.forEachIndexed { i, t ->
-                db.execSQL("INSERT INTO tabs(pid, pos, url, title, active) VALUES(?, ?, ?, ?, ?)", arrayOf<Any>(pid, i, t.url, t.title.take(300), if (t === current) 1 else 0))
+                db.execSQL(
+                    "INSERT INTO tabs(pid, pos, url, title, active, desktop) VALUES(?, ?, ?, ?, ?, ?)",
+                    arrayOf<Any>(pid, i, t.url, t.title.take(300), if (t === current) 1 else 0, if (t.desktop) 1 else 0)
+                )
             }
             db.setTransactionSuccessful()
         } finally {
@@ -410,12 +419,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
 
     /** The remembered tabs of [pid], in order, and the index of the one that was on screen. */
     fun tabs(pid: Long): Pair<List<SavedTab>, Int> =
-        readableDatabase.rawQuery("SELECT url, title, active FROM tabs WHERE pid = ? ORDER BY pos", arrayOf(pid.toString())).use { c ->
+        readableDatabase.rawQuery("SELECT url, title, active, desktop FROM tabs WHERE pid = ? ORDER BY pos", arrayOf(pid.toString())).use { c ->
             val list = ArrayList<SavedTab>()
             var active = 0
             while (c.moveToNext()) {
                 if (c.getInt(2) != 0) active = list.size
-                list.add(SavedTab(c.getString(0), c.getString(1)))
+                list.add(SavedTab(c.getString(0), c.getString(1), c.getInt(3) != 0))
             }
             list to active
         }
