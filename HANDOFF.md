@@ -96,6 +96,19 @@ Penjaga yang ada dan alasannya, supaya tidak dihapus tanpa sengaja:
 
 `gradle :app:lintRelease` harus bebas galat sebelum rilis; pemeriksaan `NewApi`-nya menangkap pemanggilan yang tidak ada di Android 8.
 
+## Mesin baru
+
+Folder kerja pernah beberapa kali mundur ke keadaan lama atau berisi berkas rusak setelah mesin berganti. GitHub adalah satu-satunya sumber yang dipercaya; folder kerja hanya salinan. Di mesin baru:
+
+```
+GH_TOKEN=... sh tools/mesin.sh pulihkan    # atau clone repo lalu jalankan dari sana kalau tools/mesin.sh sendiri hilang
+sh tools/mesin.sh alat
+. $HOME/prisma-env.sh
+sh test.sh
+```
+
+Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
+
 ## Perubahan 0.10.1
 
 Satu bug yang dilaporkan pemilik dari ponselnya pada 0.10.0, dan satu penguatan derau canvas:
@@ -237,6 +250,7 @@ Tidak ada berkas skill khusus proyek. Seluruh prosedur yang dipakai selama penge
 ### Alat di `tools/`
 
 - `tz_shim_test.js`: uji diferensial skrip zona waktu terhadap jam asli (sekitar dua menit). Dipanggil `test.sh` kalau `node` ada.
+- `mesin.sh`: mulai bekerja di mesin baru. `alat` memasang JDK 17, Gradle 8.10.2, Android SDK/NDK, Rust, dan cargo-ndk di `$HOME` lalu menulis `$HOME/prisma-env.sh`; `periksa` membandingkan folder ini dengan GitHub dan memeriksa kunci rilis; `pulihkan` menyamakan folder ini dengan GitHub tanpa menyentuh berkas kunci; `kirim "pesan"` menyalin, commit, dan push. Tiga yang terakhir butuh `GH_TOKEN` di lingkungan; token tidak pernah ditulis ke berkas.
 - `guard_test.js`: uji skrip halaman (WebRTC, bingkai, derau sidik jari) di konteks V8 terpisah. Dipanggil `test.sh` kalau `node` ada. Menggantikan `rtc_guard_test.js`.
 - `rtc_guard_test.js` (sudah dihapus di 0.10.0): menjalankan `Web.RTC_GUARD_JS` (diambil dari `Db.kt`) di Node terhadap halaman tiruan. Dipanggil `test.sh` kalau `node` ada.
 
