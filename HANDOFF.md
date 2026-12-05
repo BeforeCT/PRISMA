@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.11.0 (`versionCode 18`), APK arm64 sekitar 1,67 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.11.1 (`versionCode 19`), APK arm64 sekitar 1,67 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -108,6 +108,10 @@ sh test.sh
 ```
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
+
+## Perubahan 0.11.1
+
+- **Penomoran profil baru mengikuti nama, bukan id** (laporan pemilik). Nama usulan "Profil N" dan penomoran Buat massal tadinya memakai `MAX(_id) + 1`. Id tidak pernah dipakai ulang (`AUTOINCREMENT`, sengaja: nama profil WebView adalah `p<id>` dan data profil lama tidak boleh terwarisi), jadi setelah menghapus profil atau mengimpor cadangan, nomornya melompat: buat 5, hapus semua, buat satu ("Profil 1", id 6), buat lagi → "Profil 7". Sekarang `Db.highestNumber(prefix)` mencari N tertinggi di antara profil yang ada bernama "<awalan> N"; tiap awalan dihitung sendiri. Celah di tengah tidak diisi supaya tidak ada dua profil bernama sama. Id tetap tidak dipakai ulang.
 
 ## Perubahan 0.11.0
 

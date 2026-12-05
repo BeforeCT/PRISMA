@@ -377,7 +377,7 @@ class MainActivity : Activity() {
 
     private fun edit(id: Long?) {
         val p = id?.let { db.profile(it) }
-        val name = field("Nama profil", p?.name ?: "Profil ${db.lastId() + 1}")
+        val name = field("Nama profil", p?.name ?: "Profil ${db.highestNumber("Profil") + 1}")
         val proxy = field("socks5://user:pass@host:port", p?.proxy ?: "")
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
@@ -479,7 +479,7 @@ class MainActivity : Activity() {
             .add(note("Dibuka setiap profil pertama kali dibuka, misalnya x.com. Kosongkan untuk Google."))
             .add(error, 0)
             .action("Buat profil", keepOpen = true) {
-                val plan = Bulk.plan(prefix.text.toString(), count.text.toString(), lines.text.toString(), db.lastId()) { Native.normalize(it) }
+                val plan = Bulk.plan(prefix.text.toString(), count.text.toString(), lines.text.toString(), db.highestNumber(Bulk.name(prefix.text.toString()))) { Native.normalize(it) }
                 if (plan.error != null) {
                     error.text = plan.error
                     return@action

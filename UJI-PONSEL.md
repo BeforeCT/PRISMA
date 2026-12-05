@@ -33,6 +33,8 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 
 8. Buka dua tab di satu profil. Di tab pertama pilih **Mode desktop** dari menu ⋮. Pindah ke tab kedua: tampilannya tetap seluler dan menunya menawarkan "Mode desktop", bukan "Kembali ke tampilan seluler". Tutup dan buka lagi profilnya: tiap tab kembali dengan modenya sendiri.
 
+9. Buat 5 profil, hapus semuanya, lalu buat dua profil satu per satu dan beberapa lewat Massal. Nomornya harus mulai lagi dari 1 dan berurutan (1, 2, lalu 3 dan seterusnya), bukan melompat.
+
 ## 3. Memori dan proses WebView
 
 1. Di satu profil buka 15 tab situs berat (YouTube, X, Facebook, peta). Berpindah antar tab.

@@ -142,6 +142,9 @@ object Bulk {
         }
     }
 
+    /** The name profiles are numbered under: what was typed, or "Profil". */
+    fun name(prefix: String) = prefix.trim().ifEmpty { "Profil" }
+
     /**
      * Names and proxies of the profiles to create.
      *
@@ -152,10 +155,11 @@ object Bulk {
      *
      * [normalize] turns a proxy line into its canonical form, "" for "direct",
      * or "ERR ..." when it is not a proxy. [existing] is the highest number already
-     * used, so the numbering continues from there.
+     * used by a profile named with this prefix ([Db.highestNumber]), so the numbering
+     * continues from there.
      */
     fun plan(prefix: String, count: String, proxyLines: String, existing: Long, normalize: (String) -> String): Plan {
-        val name = prefix.trim().ifEmpty { "Profil" }
+        val name = name(prefix)
         val good = ArrayList<String>()
         val bad = ArrayList<String>()
         for (raw in proxyLines.lines()) {
@@ -298,6 +302,27 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
      * here; counting the profiles instead would repeat a name after one was deleted.
      */
     fun lastId(): Long = readableDatabase.compileStatement("SELECT IFNULL(MAX(_id), 0) FROM profiles").simpleQueryForLong()
+
+    /**
+     * The highest N among the profiles named "[prefix] N" that exist now, or 0.
+     *
+     * New profiles are numbered after this, not after the last row id: ids are never used
+     * twice, so after deleting profiles they run ahead of what the list shows, and profiles
+     * that came from a backup have ids that say nothing about their names.
+     */
+    fun highestNumber(prefix: String): Long {
+        val start = "$prefix "
+        var top = 0L
+        readableDatabase.rawQuery("SELECT name FROM profiles WHERE substr(name, 1, ?) = ?", arrayOf(start.length.toString(), start)).use { c ->
+            while (c.moveToNext()) {
+                val rest = c.getString(0).substring(start.length)
+                // Plain digits only, and few enough that adding to them cannot overflow.
+                if (rest.isEmpty() || rest.length > 12 || !rest.all { it in '0'..'9' }) continue
+                top = maxOf(top, rest.toLong())
+            }
+        }
+        return top
+    }
 
     fun profile(id: Long): Profile? =
         readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {

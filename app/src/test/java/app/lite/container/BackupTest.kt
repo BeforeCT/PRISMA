@@ -1091,4 +1091,62 @@ class BackupTest {
         dir.deleteRecursively()
         clearAuto()
     }
+
+    @Test
+    fun newProfilesAreNumberedAfterTheNamesThatExist() {
+        var db = Db.get(ctx)
+        fun plan(prefix: String, count: String) = Bulk.plan(prefix, count, "", db.highestNumber(Bulk.name(prefix))) { it }.profiles.map { it.first }
+        assertEquals(0L, db.highestNumber("Profil"))
+        val five = (1..5).map { db.insert("Profil $it", "") }
+        assertEquals(listOf("Profil 6", "Profil 7"), plan("", "2"))
+        // Everything is deleted: numbering starts over, although the ids have moved on.
+        db.deleteMany(five)
+        assertEquals(0L, db.highestNumber("Profil"))
+        assertEquals(listOf("Profil 1", "Profil 2", "Profil 3"), plan(" ", "3"))
+        val one = db.insert("Profil 1", "")
+        assertTrue("ids are not reused", one > five.last())
+        assertEquals("the next one is 2, not the id after the last one", 1L, db.highestNumber("Profil"))
+        // Only the last ones deleted: their numbers are free again. A gap in the middle is not filled.
+        val more = (2..6).map { db.insert("Profil $it", "") }
+        db.delete(more[4])
+        db.delete(more[3])
+        db.delete(more[0])
+        assertEquals(listOf("Profil 5"), plan("Profil", "1"))
+        // Each prefix counts on its own, and names that only look alike do not count.
+        for (n in listOf("Akun 40", "Profil 9 lama", "Profil x", "Profilku 99", "profil 50", "Profil -3", "Profil 1.5", "Profil ", "Profil", "Profil 9999999999999999999999", "Profil  77")) db.insert(n, "")
+        assertEquals(4L, db.highestNumber("Profil"))
+        assertEquals(40L, db.highestNumber("Akun"))
+        assertEquals(listOf("Akun 41", "Akun 42"), plan("Akun", "2"))
+        assertEquals(listOf("Toko 1"), plan("Toko", "1"))
+        db.insert("Profil 08", "")
+        assertEquals(8L, db.highestNumber("Profil"))
+        // The prefix is text, not a pattern.
+        db.insert("100% 3", "")
+        db.insert("Pro_il 12", "")
+        assertEquals(0L, db.highestNumber("%"))
+        assertEquals(3L, db.highestNumber("100%"))
+        assertEquals(12L, db.highestNumber("Pro_il"))
+        assertEquals(8L, db.highestNumber("Profil"))
+        assertEquals(0L, db.highestNumber("Pro'fil\" --"))
+
+        // Profiles that came from a backup count by their names too.
+        wipe()
+        db = Db.get(ctx)
+        (1..3).map { db.insert("lama $it", "") }.also { db.deleteMany(it) }
+        (1..4).forEach { db.insert("Profil $it", "") }
+        val file = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        db.deleteMany(db.ids(""))
+        import(file, "")
+        assertEquals(4L, db.count())
+        assertEquals(listOf("Profil 5"), plan("", "1"))
+
+        // The "new profile" sheet proposes the same number.
+        val main = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Monkey.idle()
+        Monkey.clickables(Monkey.content(main)).first { Monkey.label(it).contains("Baru") }.performClick()
+        Monkey.idle()
+        assertEquals("Profil 5", Monkey.all(Monkey.dialog()!!.window!!.decorView, android.widget.EditText::class.java).first().text.toString())
+        Monkey.dialog()!!.dismiss()
+        main.finish()
+    }
 }
