@@ -78,7 +78,7 @@ object Backup {
     private const val MAX_DEPTH = 32
     /** Most open tabs taken from one profile in a backup. */
     private const val MAX_TABS = 100
-    private const val COLUMNS = "_id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed"
+    private const val COLUMNS = "_id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed, last_used"
 
     class Summary(val profiles: Int, val cookies: Int, val files: Int, val bytes: Long)
 
@@ -310,6 +310,7 @@ object Backup {
         o.put("tz", c.getString(8))
         o.put("fpOn", c.getInt(9) != 0)
         o.put("fpSeed", c.getLong(10).toString())
+        o.put("lastUsed", c.getLong(11))
         o.put("bookmarks", marks(db, id))
         val (tabs, active) = db.tabs(id)
         if (tabs.isNotEmpty()) o.put("tabs", JSONArray().apply {
@@ -490,6 +491,8 @@ object Backup {
                         if (o.optBoolean("fpOn")) db.setFpOn(id, true)
                         // The same fingerprint as on the device the backup came from.
                         o.optString("fpSeed").toLongOrNull()?.takeIf { it != 0L }?.let { db.setFpSeed(id, it) }
+                        // When it was last opened where it came from. A time that has not come yet is not believed.
+                        o.optLong("lastUsed").coerceAtMost(System.currentTimeMillis()).takeIf { it > 0L }?.let { db.setLastUsed(id, it) }
                         val cookies = o.optJSONArray("cookies")
                         if (cookies != null && cookies.length() > 0) {
                             db.setJar(id, cookies.toString(), true)

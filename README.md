@@ -54,6 +54,7 @@ Tiga hal yang dijaga sejak awal:
 - Cookie, localStorage, IndexedDB, proxy, user agent, halaman awal, dan bookmark terpisah per profil.
 - **Buat massal:** isi jumlah profil, daftar proxy (boleh kosong), dan halaman awal. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran.
 - **Hapus banyak sekaligus:** tombol centang di kanan atas, atau tahan satu profil lalu **Pilih banyak**. **Pilih semua** mengikuti hasil pencarian.
+- **Jumlah tab dan terakhir dibuka:** di bawah tiap profil tertulis berapa tab yang ditinggalkan terbuka dan kapan profil itu terakhir dibuka, misalnya `2 tab · Dibuka 5 menit lalu`. Profil yang belum pernah dibuka menampilkan `0 tab · Belum pernah dibuka`. Profil yang paling akhir dibuka ditandai `Terakhir dibuka` dengan warna berbeda.
 - **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
 
 ### Proxy

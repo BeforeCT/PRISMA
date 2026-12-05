@@ -68,6 +68,15 @@ class ScreensTest {
             }
             db.insert(n, proxy, proxyOn = i != 1)
         }
+        // What the list says under each profile: tabs left open and when it was last opened.
+        val day = 86_400_000L
+        val at = System.currentTimeMillis()
+        db.touch(4, at - 3 * day)
+        db.saveTabs(4, (1..12).map { SavedTab("https://shop$it.example/", "Toko $it") }, 0)
+        db.touch(2, at - day)
+        db.saveTabs(2, listOf(SavedTab("https://ads.example.com/", "Iklan")), 0)
+        db.touch(3, at - 5 * 60_000L - 900)
+        db.saveTabs(3, listOf(SavedTab("https://x.com/home", "X"), SavedTab("https://x.com/messages", "Pesan")), 1)
         db.addBookmark(0, "X", "https://x.com/home")
         db.addBookmark(0, "Gmail", "https://mail.google.com/mail/u/0/")
         db.addBookmark(0, "Tokopedia Seller", "https://seller.tokopedia.com/")

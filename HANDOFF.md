@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.11.1 (`versionCode 19`), APK arm64 sekitar 1,67 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.12.0 (`versionCode 20`), APK arm64 sekitar 1,67 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -108,6 +108,18 @@ sh test.sh
 ```
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
+
+## Perubahan 0.12.0
+
+- `tools/rilis.py`: menerbitkan `dist/*.apk` sebagai rilis GitHub (tag `v<versi>` pada HEAD `main`) dan mengunggah arm64 serta universal ke Gofile. Jalankan setelah `tools/mesin.sh kirim`: `GH_TOKEN=<token> python tools/rilis.py 0.12.0 "catatan"`.
+
+- **Jumlah tab dan terakhir dibuka di daftar profil** (permintaan pemilik, yang sering lupa profil mana yang terakhir dibuka). Baris ketiga tiap profil: `N tab · Dibuka …`, `0 tab · Belum pernah dibuka`, atau `N tab · Terakhir dibuka …` berwarna `tint` untuk satu profil yang paling akhir dibuka. Kata-katanya dibuat `Ago.phrase`/`Ago.line` di `Db.kt` (baru saja, N menit lalu, N jam lalu, kemarin HH.mm, N hari lalu, tanggal).
+  - Jumlah tab adalah jumlah baris `tabs` profil itu, yaitu tab yang disimpan `BrowserActivity.save()` saat profil ditinggalkan (hanya alamat `http(s)`), dihitung lewat subkueri di `Db.query`.
+  - Skema basis data 9: kolom `profiles.opened`. `last_used` (sudah ada sejak 0.1) tetap jam dinding saat profil dibuka dan dipakai untuk tampilan; `opened` adalah urutan buka yang tidak pernah mundur (`MAX(jam, MAX(opened) + 1)` di `Db.touch`). Dipisah karena jam ponsel bisa dimundurkan: dengan jam saja, penanda "Terakhir dibuka" akan menempel di profil yang salah. Saat migrasi `opened` diisi dari `last_used`.
+  - `lastUsed` ikut `backup.json` dan berkas satu-profil. Saat impor, waktu yang belum tiba dipotong ke saat itu, dan profil impor tidak mengalahkan profil yang dibuka di ponsel ini sesudahnya.
+  - Waktu relatif dihitung saat baris digambar dan daftar dimuat ulang di `onResume`; tidak ada pewaktu yang menyegarkannya selagi daftar didiamkan.
+  - Profil yang gagal dibuka karena WebView terlalu lama tidak dihitung sebagai dibuka (`db.touch` dipanggil setelah pemeriksaan dukungan).
+- Belum diuji di ponsel, dan tidak bisa diuji di host karena layar browser di host berhenti di pemeriksaan dukungan WebView: bahwa `db.touch` terpanggil saat profil dibuka dan `save()` menulis tab saat profil ditinggalkan. Keduanya kode lama (tab yang diingat sudah dipakai pemilik), tetapi tampilannya baru.
 
 ## Perubahan 0.11.1
 

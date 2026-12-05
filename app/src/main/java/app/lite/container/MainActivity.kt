@@ -44,7 +44,10 @@ class MainActivity : Activity() {
     private lateinit var bar: View
     private lateinit var pickBar: View
 
-    private class Row(val avatar: TextView, val name: TextView, val detail: TextView, val dot: View, val toggle: Toggle, val chevron: View, val check: ImageView)
+    /** The profile opened most recently, marked in the list; 0 when none has been opened. */
+    private var latest = 0L
+
+    private class Row(val avatar: TextView, val name: TextView, val detail: TextView, val info: TextView, val dot: View, val toggle: Toggle, val chevron: View, val check: ImageView)
 
     private inner class ProfileAdapter(ctx: Context) : CursorAdapter(ctx, null, 0) {
         override fun newView(ctx: Context, c: Cursor, parent: ViewGroup): View {
@@ -52,6 +55,8 @@ class MainActivity : Activity() {
             val avatar = ctx.avatar("", 0)
             val name = ctx.text("", Type.Headline, lines = 1)
             val detail = ctx.text("", Type.Footnote, ctx.pal.label2, 1)
+            // How many tabs the profile holds and when it was last opened.
+            val info = ctx.text("", Type.Footnote, ctx.pal.label2, 1).apply { setPadding(0, ctx.dp(3), 0, 0) }
             val dot = View(ctx)
             val toggle = Toggle(ctx)
             card.addView(avatar)
@@ -65,6 +70,7 @@ class MainActivity : Activity() {
                     addView(dot, LinearLayout.LayoutParams(ctx.dp(7), ctx.dp(7)).apply { marginEnd = ctx.dp(6) })
                     addView(detail)
                 })
+                addView(info)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(toggle)
             val chevron = ImageView(ctx).apply { setImageDrawable(Icon(Glyph.Chevron, ctx.pal.label3, 2.2f)) }
@@ -76,7 +82,7 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             card.addView(check, LinearLayout.LayoutParams(ctx.dp(26), ctx.dp(26)).apply { marginStart = ctx.dp(4) })
-            frame.tag = Row(avatar, name, detail, dot, toggle, chevron, check)
+            frame.tag = Row(avatar, name, detail, info, dot, toggle, chevron, check)
             return frame
         }
 
@@ -97,6 +103,10 @@ class MainActivity : Activity() {
                 row.dot.background = rounded(if (has && on) p.green else if (has) p.orange else p.label3, ctx.dpf(4f))
             }
             status(on)
+            val isLatest = id == latest
+            row.info.text = Ago.line(c.getInt(5), c.getLong(4), isLatest, System.currentTimeMillis())
+            // The one opened last stands out, so it is found at a glance.
+            row.info.setTextColor(if (isLatest) p.tint else p.label2)
             row.chevron.visibility = if (picking) View.GONE else View.VISIBLE
             row.check.visibility = if (picking) View.VISIBLE else View.GONE
             if (picking) {
@@ -220,6 +230,7 @@ class MainActivity : Activity() {
 
     private fun reload() {
         toggled.clear()
+        latest = db.latestOpened()
         adapter.changeCursor(db.query(filter))
         val total = db.count()
         header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"

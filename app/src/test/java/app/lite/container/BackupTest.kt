@@ -1149,4 +1149,199 @@ class BackupTest {
         Monkey.dialog()!!.dismiss()
         main.finish()
     }
+
+    @Test
+    fun tabCountAndLastOpenedAreShownAndTravel() {
+        // ---- the wording ----
+        val jakarta = java.util.TimeZone.getTimeZone("Asia/Jakarta")
+        fun at(y: Int, mo: Int, d: Int, h: Int, mi: Int) = java.util.Calendar.getInstance(jakarta).apply { clear(); set(y, mo - 1, d, h, mi, 0) }.timeInMillis
+        val now = at(2026, 12, 5, 10, 0)
+        fun ago(then: Long) = Ago.phrase(then, now, jakarta)
+        assertEquals("baru saja", ago(now))
+        assertEquals("baru saja", ago(now - 59_999))
+        assertEquals("a clock that is a little ahead", "baru saja", ago(now + 30_000))
+        assertEquals("1 menit lalu", ago(now - 60_000))
+        assertEquals("59 menit lalu", ago(now - 3_599_999))
+        assertEquals("1 jam lalu", ago(now - 3_600_000))
+        assertEquals("9 jam lalu", ago(at(2026, 12, 5, 0, 30)))
+        assertEquals("kemarin 23.59", ago(at(2026, 12, 4, 23, 59)))
+        assertEquals("kemarin 00.05", ago(at(2026, 12, 4, 0, 5)))
+        assertEquals("2 hari lalu", ago(at(2026, 12, 3, 23, 0)))
+        assertEquals("6 hari lalu", ago(at(2026, 11, 29, 12, 0)))
+        assertEquals("28 Nov", ago(at(2026, 11, 28, 12, 0)))
+        assertEquals("1 Jan", ago(at(2026, 1, 1, 0, 0)))
+        assertEquals("31 Des 2025", ago(at(2025, 12, 31, 23, 59)))
+        assertEquals("a time that has not come yet is given as it is", "17 Agu 2027 08.05", ago(at(2027, 8, 17, 8, 5)))
+        val night = at(2026, 12, 5, 0, 10)
+        assertEquals("20 menit lalu", Ago.phrase(at(2026, 12, 4, 23, 50), night, jakarta))
+        assertEquals("kemarin 22.00", Ago.phrase(at(2026, 12, 4, 22, 0), night, jakarta))
+        assertEquals("the day is the user's day, not UTC's", "kemarin 16.59", Ago.phrase(at(2026, 12, 4, 23, 59), now, java.util.TimeZone.getTimeZone("UTC")))
+        assertEquals("0 tab · Belum pernah dibuka", Ago.line(0, 0, false, now, jakarta))
+        assertEquals("0 tab · Belum pernah dibuka", Ago.line(0, 0, true, now, jakarta))
+        assertEquals("2 tab · Belum pernah dibuka", Ago.line(2, -7, false, now, jakarta))
+        assertEquals("3 tab · Dibuka 1 jam lalu", Ago.line(3, now - 3_600_000, false, now, jakarta))
+        assertEquals("100 tab · Terakhir dibuka baru saja", Ago.line(100, now, true, now, jakarta))
+        assertEquals("1 tab · Terakhir dibuka kemarin 23.59", Ago.line(1, at(2026, 12, 4, 23, 59), true, now, jakarta))
+        // Any two moments in any zone give some wording, and a past moment never reads as negative.
+        val rnd = java.util.Random(3)
+        val zones = listOf("Asia/Jakarta", "UTC", "America/Sao_Paulo", "Australia/Lord_Howe", "Pacific/Kiritimati", "Asia/Kathmandu", "America/St_Johns").map { java.util.TimeZone.getTimeZone(it) }
+        val edge = longArrayOf(0, 1, -1, Long.MAX_VALUE, Long.MIN_VALUE, Db.MAX_TIME, -Db.MAX_TIME, now, 86_400_000L * 365 * 50)
+        repeat(60_000) {
+            fun moment() = when (rnd.nextInt(4)) { 0 -> edge[rnd.nextInt(edge.size)]; 1 -> rnd.nextLong(); 2 -> now - (rnd.nextLong() ushr rnd.nextInt(40)) % (86_400_000L * 800); else -> now + rnd.nextInt(200_000) - 100_000 }
+            val then = moment()
+            val current = moment()
+            val text = Ago.phrase(then, current, zones[rnd.nextInt(zones.size)])
+            assertTrue("empty for $then at $current", text.isNotBlank())
+            if (then <= current) assertFalse("'$text' for $then at $current", text.contains("-") && text.contains("lalu"))
+        }
+
+        // ---- what is kept ----
+        var db = Db.get(ctx)
+        val a = db.insert("A", "")
+        val b = db.insert("B", "socks5://h.example:1")
+        val c = db.insert("C", "")
+        fun rows(filter: String = ""): Map<Long, Pair<Int, Long>> = db.query(filter).use { cur ->
+            LinkedHashMap<Long, Pair<Int, Long>>().apply { while (cur.moveToNext()) put(cur.getLong(0), cur.getInt(5) to cur.getLong(4)) }
+        }
+        assertEquals("nothing opened yet", 0L, db.latestOpened())
+        assertEquals(mapOf(a to (0 to 0L), b to (0 to 0L), c to (0 to 0L)), rows())
+        val two = listOf(SavedTab("https://www.google.com/", "Google"), SavedTab("https://www.facebook.com/", "Facebook", true))
+        db.touch(a, 5_000)
+        db.saveTabs(a, two, 1)
+        assertEquals(mapOf(a to (2 to 5_000L), b to (0 to 0L), c to (0 to 0L)), rows())
+        assertEquals(a, db.latestOpened())
+        // The clock was set back before the next profile was opened: it is still the latest.
+        db.touch(b, 1_000)
+        assertEquals(b, db.latestOpened())
+        assertEquals(1_000L, db.lastUsed(b))
+        db.touch(c, 1_000)
+        assertEquals(c, db.latestOpened())
+        db.touch(a, 999)
+        assertEquals(a, db.latestOpened())
+        assertEquals(999L, db.lastUsed(a))
+        // The count follows what was open when the profile was last left.
+        db.saveTabs(a, two.take(1), 0)
+        assertEquals(1, rows()[a]!!.first)
+        db.saveTabs(a, emptyList(), -1)
+        assertEquals(0, rows()[a]!!.first)
+        db.saveTabs(b, (0 until 100).map { SavedTab("https://t$it.example/", "t") }, 7)
+        db.saveTabs(a, two, 0)
+        assertEquals(listOf(2, 100, 0), rows().values.map { it.first })
+        assertEquals("a search shows the same numbers", mapOf(b to (100 to 1_000L)), rows("h.example"))
+        // Clock values that make no sense still leave an order.
+        db.touch(b, Long.MAX_VALUE)
+        db.touch(c, Long.MAX_VALUE)
+        assertEquals(c, db.latestOpened())
+        db.touch(a, -5)
+        assertEquals(a, db.latestOpened())
+        assertEquals(1L, db.lastUsed(a))
+        assertEquals(Db.MAX_TIME, db.lastUsed(b))
+        db.touch(987_654L, 5)
+        assertEquals(a, db.latestOpened())
+        // The latest one is deleted: the one before it takes over, and its tabs are gone with it.
+        db.delete(a)
+        assertEquals(c, db.latestOpened())
+        db.deleteMany(listOf(c))
+        assertEquals(b, db.latestOpened())
+        assertEquals(mapOf(b to (100 to Db.MAX_TIME)), rows())
+        db.delete(b)
+        assertEquals(0L, db.latestOpened())
+        val fresh = db.insert("Baru", "")
+        assertEquals("a new profile starts with nothing", mapOf(fresh to (0 to 0L)), rows())
+
+        // ---- backups ----
+        wipe()
+        db = Db.get(ctx)
+        val x = db.insert("X", "")
+        val y = db.insert("Y", "")
+        db.insert("Z", "")
+        val t0 = System.currentTimeMillis()
+        db.touch(x, t0 - 3 * 86_400_000L)
+        db.touch(y, t0 - 3_600_000L)
+        db.saveTabs(y, two, 1)
+        val whole = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        val single = ByteArrayOutputStream().also { Backup.exportProfile(ctx, y, it, "pw") }.toByteArray()
+        // Added to another phone that has a profile of its own.
+        wipe()
+        db = Db.get(ctx)
+        val local = db.insert("Lokal", "")
+        db.touch(local, t0 - 7_200_000L)
+        assertEquals(3, import(whole, ""))
+        val got = db.ids("").map { db.profile(it)!! }
+        assertEquals(listOf("Lokal", "X", "Y", "Z"), got.map { it.name })
+        assertEquals(listOf(t0 - 7_200_000L, t0 - 3 * 86_400_000L, t0 - 3_600_000L, 0L), got.map { db.lastUsed(it.id) })
+        assertEquals(listOf(0, 0, 2, 0), rows().values.map { it.first })
+        assertEquals("the one opened last, wherever that was", got[2].id, db.latestOpened())
+        db.touch(local)
+        assertEquals(local, db.latestOpened())
+        assertEquals(1, import(single, "pw"))
+        assertEquals(2 to (t0 - 3_600_000L), rows()[db.lastId()])
+        assertEquals("an imported profile does not pass one opened here later", local, db.latestOpened())
+        // A file is not trusted with the time either.
+        for (v in listOf("9223372036854775807", "1e30", "-5", "\"abc\"", "null", "[1]", "{}", "true", "253402300800000", "0", "\"99999999999999999999\"", "1.5")) {
+            assertEquals(1, import(gz("""{"format":"prisma-backup","profiles":[{"name":"H","lastUsed":$v}]}"""), ""))
+            val u = db.lastUsed(db.lastId())
+            assertTrue("lastUsed $v became $u", u in 0..System.currentTimeMillis())
+        }
+        db.touch(local)
+        assertEquals(local, db.latestOpened())
+        // A full restore brings everything back as it was.
+        Backup.stageRestore(ctx, stream(whole), "") {}
+        assertTrue(restartApp())
+        db = Db.get(ctx)
+        assertEquals(y, db.latestOpened())
+        assertEquals(mapOf(x to (0 to t0 - 3 * 86_400_000L), y to (2 to t0 - 3_600_000L), y + 1 to (0 to 0L)), rows())
+
+        // ---- a database from 0.11 (schema 8) ----
+        val old = android.database.sqlite.SQLiteDatabase.create(null)
+        old.execSQL(
+            "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', " +
+                "home TEXT NOT NULL DEFAULT '', last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
+                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0)"
+        )
+        for (used in listOf("0", "500", "300", "-7", "9223372036854775807")) old.execSQL("INSERT INTO profiles(name, last_used) VALUES('p', $used)")
+        db.onUpgrade(old, 8, Db.VERSION)
+        old.rawQuery("SELECT opened, last_used FROM profiles ORDER BY _id", null).use { cur ->
+            val seen = ArrayList<String>()
+            while (cur.moveToNext()) seen.add("${cur.getLong(0)}/${cur.getLong(1)}")
+            assertEquals(listOf("0/0", "500/500", "300/300", "0/-7", "${Db.MAX_TIME}/9223372036854775807"), seen)
+        }
+        old.close()
+
+        // ---- on the screen ----
+        wipe()
+        db = Db.get(ctx)
+        val p1 = db.insert("Satu", "")
+        val p2 = db.insert("Dua", "")
+        val p3 = db.insert("Tiga", "")
+        db.touch(p2, System.currentTimeMillis() - 3 * 86_400_000L)
+        db.touch(p1, System.currentTimeMillis() - 5 * 60_000L - 500)
+        db.saveTabs(p1, two, 0)
+        val screen = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        Monkey.idle()
+        fun shown(): List<List<String>> {
+            val list = Monkey.all(Monkey.content(screen.get()), android.widget.ListView::class.java).single()
+            return (0 until list.adapter.count).map { Monkey.texts(list.adapter.getView(it, null, list)) }
+        }
+        fun colour(text: String): Int {
+            val list = Monkey.all(Monkey.content(screen.get()), android.widget.ListView::class.java).single()
+            return (0 until list.adapter.count).firstNotNullOf { i ->
+                Monkey.all(list.adapter.getView(i, null, list), android.widget.TextView::class.java).firstOrNull { it.text.toString() == text }?.currentTextColor
+            }
+        }
+        assertTrue(shown().toString(), shown()[0].contains("2 tab · Terakhir dibuka 5 menit lalu"))
+        assertTrue(shown().toString(), shown()[1].contains("0 tab · Dibuka 3 hari lalu"))
+        assertTrue(shown().toString(), shown()[2].contains("0 tab · Belum pernah dibuka"))
+        assertEquals("the latest one stands out", screen.get().pal.tint, colour("2 tab · Terakhir dibuka 5 menit lalu"))
+        assertEquals(screen.get().pal.label2, colour("0 tab · Dibuka 3 hari lalu"))
+        // The user opens the third profile, has three tabs open, and comes back to the list.
+        db.touch(p3)
+        db.saveTabs(p3, two + SavedTab("https://x.com/", "X"), 2)
+        screen.pause().resume()
+        Monkey.idle()
+        assertTrue(shown().toString(), shown()[2].contains("3 tab · Terakhir dibuka baru saja"))
+        assertTrue(shown().toString(), shown()[0].contains("2 tab · Dibuka 5 menit lalu"))
+        assertEquals(1, shown().count { row -> row.any { it.contains("Terakhir dibuka") } })
+        screen.get().finish()
+    }
 }

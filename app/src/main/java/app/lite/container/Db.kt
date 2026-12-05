@@ -184,6 +184,55 @@ object Bulk {
     }
 }
 
+/** Says how long ago something happened, the way the profile list shows it. */
+object Ago {
+    private val MONTHS = arrayOf("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+    private const val MINUTE = 60_000L
+    private const val HOUR = 60 * MINUTE
+    private const val DAY = 24 * HOUR
+
+    /** The day a moment falls on where the user is, counted from 1970. */
+    private fun day(at: Long, zone: java.util.TimeZone) = Math.floorDiv(at + zone.getOffset(at), DAY)
+
+    /**
+     * "baru saja", "5 menit lalu", "3 jam lalu", "kemarin 14.30", "4 hari lalu", "12 Nov", "12 Nov 2025".
+     * A moment the clock says is still to come (the clock was set back since) is given as a date and
+     * time, because nothing can be said about how long ago it was.
+     */
+    fun phrase(thenAt: Long, nowAt: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+        // Kept within a range where two moments can be subtracted without overflowing.
+        val then = thenAt.coerceIn(-Db.MAX_TIME, Db.MAX_TIME)
+        val now = nowAt.coerceIn(-Db.MAX_TIME, Db.MAX_TIME)
+        val c = java.util.Calendar.getInstance(zone).apply { timeInMillis = then }
+        fun two(n: Int) = n.toString().padStart(2, '0')
+        val clock = "${two(c.get(java.util.Calendar.HOUR_OF_DAY))}.${two(c.get(java.util.Calendar.MINUTE))}"
+        val date = "${c.get(java.util.Calendar.DAY_OF_MONTH)} ${MONTHS[c.get(java.util.Calendar.MONTH).coerceIn(0, 11)]}"
+        val year = c.get(java.util.Calendar.YEAR)
+        if (then - now > MINUTE) return "$date $year $clock"
+        val gone = maxOf(0L, now - then)
+        if (gone < MINUTE) return "baru saja"
+        if (gone < HOUR) return "${gone / MINUTE} menit lalu"
+        val days = day(now, zone) - day(then, zone)
+        return when {
+            days <= 0L -> "${gone / HOUR} jam lalu"
+            days == 1L -> "kemarin $clock"
+            days < 7L -> "$days hari lalu"
+            year == java.util.Calendar.getInstance(zone).apply { timeInMillis = now }.get(java.util.Calendar.YEAR) -> date
+            else -> "$date $year"
+        }
+    }
+
+    /** The line under a profile: how many tabs it holds and when it was last opened. */
+    fun line(tabs: Int, lastUsed: Long, latest: Boolean, now: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+        val opened = when {
+            lastUsed <= 0L -> "Belum pernah dibuka"
+            latest -> "Terakhir dibuka ${phrase(lastUsed, now, zone)}"
+            else -> "Dibuka ${phrase(lastUsed, now, zone)}"
+        }
+        return "$tabs tab · $opened"
+    }
+}
+
 class SavedTab(val url: String, val title: String, /** Shown as a desktop site. */ val desktop: Boolean = false)
 
 class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) {
@@ -195,7 +244,9 @@ class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) 
  * App database. Everything the profile list and the backup need lives here, so
  * neither of them has to load a WebView profile.
  *
- * - `profiles`: one row per profile.
+ * - `profiles`: one row per profile. `last_used` is the clock time it was last opened, for
+ *   showing; `opened` puts the profiles in the order they were opened and never goes
+ *   backwards, whatever the clock does.
  * - `hosts`: hosts a profile has talked to (used to enumerate its cookies).
  * - `jar`: the profile's cookies as Cookie-Editor JSON. `pending = 1` means the
  *   cookies were imported and still have to be written into the WebView
@@ -217,7 +268,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         private val seeds = java.security.SecureRandom()
 
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 8
+        const val VERSION = 9
+        /** The last moment of the year 9999. Times are kept below it so that adding to them cannot overflow. */
+        const val MAX_TIME = 253_402_300_799_999L
         private const val JAR_CHUNK = 200_000
         /**
          * Longest address kept as a bookmark or remembered tab. One row read back
@@ -242,7 +295,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
                 "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
                 "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
-                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0)"
+                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0, " +
+                "opened INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
         db.execSQL("CREATE TABLE jar(pid INTEGER PRIMARY KEY, json TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0)")
@@ -272,6 +326,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.execSQL("ALTER TABLE tabs ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
             db.execSQL("UPDATE tabs SET desktop = IFNULL((SELECT desktop FROM profiles WHERE profiles._id = tabs.pid), 0)")
         }
+        if (oldVersion < 9) {
+            db.execSQL("ALTER TABLE profiles ADD COLUMN opened INTEGER NOT NULL DEFAULT 0")
+            // Until now the clock time was all there was to order profiles by.
+            db.execSQL("UPDATE profiles SET opened = MAX(0, MIN(last_used, $MAX_TIME))")
+        }
     }
 
     /** The WHERE clause and its arguments for a search of name and proxy; none for a blank search. */
@@ -281,10 +340,26 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         return " WHERE name LIKE ? ESCAPE '\\' OR proxy LIKE ? ESCAPE '\\'" to arrayOf(like, like)
     }
 
-    /** Cursor for the list: _id, name, proxy, proxy_on. The window loads rows lazily. */
+    /** Cursor for the list: _id, name, proxy, proxy_on, last_used, number of saved tabs. The window loads rows lazily. */
     fun query(filter: String): Cursor {
         val (where, args) = matching(filter)
-        return readableDatabase.rawQuery("SELECT _id, name, proxy, proxy_on FROM profiles$where ORDER BY _id", args)
+        return readableDatabase.rawQuery(
+            "SELECT _id, name, proxy, proxy_on, last_used, (SELECT COUNT(*) FROM tabs WHERE tabs.pid = profiles._id) FROM profiles$where ORDER BY _id", args
+        )
+    }
+
+    /** The profile that was opened most recently, or 0 when none has been opened. */
+    fun latestOpened(): Long =
+        readableDatabase.rawQuery("SELECT _id FROM profiles WHERE opened > 0 ORDER BY opened DESC, _id DESC LIMIT 1", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+    /** When a profile was last opened, as the clock had it; 0 for never. */
+    fun lastUsed(id: Long): Long =
+        readableDatabase.rawQuery("SELECT last_used FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+    /** Gives a profile that came from a backup the time it was last opened where it came from. */
+    fun setLastUsed(id: Long, at: Long) {
+        val t = at.coerceIn(0, MAX_TIME)
+        writableDatabase.execSQL("UPDATE profiles SET last_used = ?, opened = ? WHERE _id = ?", arrayOf<Any>(t, t, id))
     }
 
     /** Ids of the profiles a search shows, in list order. */
@@ -377,8 +452,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         put("home", home.take(MAX_URL))
     }
 
-    fun touch(id: Long) {
-        writableDatabase.execSQL("UPDATE profiles SET last_used = ? WHERE _id = ?", arrayOf<Any>(System.currentTimeMillis(), id))
+    /**
+     * Notes that a profile is being opened. It becomes the most recently opened one even when
+     * the clock has been set back since another profile was opened.
+     */
+    fun touch(id: Long, now: Long = System.currentTimeMillis()) {
+        val t = now.coerceIn(1, MAX_TIME)
+        writableDatabase.execSQL(
+            "UPDATE profiles SET last_used = ?1, opened = MAX(?1, (SELECT IFNULL(MAX(opened), 0) FROM profiles) + 1) WHERE _id = ?2",
+            arrayOf<Any>(t, id)
+        )
     }
 
     /** Removes the rows and queues the WebView profile's data for deletion. */

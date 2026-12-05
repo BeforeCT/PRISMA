@@ -1218,4 +1218,183 @@ class StressTest {
         third.finish()
         ctx.getSharedPreferences("auto-backup", Context.MODE_PRIVATE).edit().clear().commit()
     }
+
+    // ---- tab counts and "last opened" -------------------------------------------------------------
+
+    @Test
+    fun tabCountsAndLastOpenedHoldUpUnderLoad() {
+        val db = Db.get(ctx)
+        val rnd = Random(23)
+        fun someTabs(k: Int) = (0 until k).map { SavedTab("https://s$it.example/p", "t$it", it % 2 == 0) }
+        val tabs = HashMap<Long, Int>()
+        val alive = ArrayList<Long>()
+        db.writableDatabase.beginTransaction()
+        repeat(5000) {
+            val id = db.insert("P$it", if (it % 2 == 0) "" else "socks5://u:p@10.0.${it / 250}.${it % 250}:1080")
+            val k = when (rnd.nextInt(10)) { 0, 1, 2 -> 0; 9 -> 100; else -> 1 + rnd.nextInt(12) }
+            if (k > 0) db.saveTabs(id, someTabs(k), rnd.nextInt(k))
+            tabs[id] = k
+            alive.add(id)
+        }
+        db.writableDatabase.setTransactionSuccessful()
+        db.writableDatabase.endTransaction()
+
+        // 1. Twenty thousand random actions with a clock that jumps back, forward and to nonsense,
+        //    checked against a plain model of what should be kept.
+        val lastUsed = HashMap<Long, Long>()
+        val order = ArrayList<Long>()
+        fun forget(id: Long) { tabs.remove(id); lastUsed.remove(id); order.remove(id) }
+        fun pick() = alive[rnd.nextInt(alive.size)]
+        var clock = 1_700_000_000_000L
+        var opens = 0
+        var jumps = 0
+        val opsMs = time {
+            repeat(20_000) { step ->
+                when (rnd.nextInt(20)) {
+                    0 -> { clock -= rnd.nextInt(1_700_000_000); jumps++ }
+                    1 -> { clock = longArrayOf(0L, -1L, Long.MAX_VALUE, 1L, Db.MAX_TIME, 946_684_800_000L, Long.MIN_VALUE)[rnd.nextInt(7)]; jumps++ }
+                    2 -> clock = 1_700_000_000_000L + rnd.nextInt(1_000_000_000)
+                    3 -> if (alive.size > 4000) { val id = alive.removeAt(rnd.nextInt(alive.size)); db.delete(id); forget(id) }
+                    4 -> if (alive.size > 4000 && rnd.nextInt(4) == 0) {
+                        val gone = (0 until 1 + rnd.nextInt(30)).map { alive.removeAt(rnd.nextInt(alive.size)) }
+                        db.deleteMany(gone)
+                        gone.forEach(::forget)
+                    }
+                    5, 6 -> { val id = pick(); val k = if (rnd.nextInt(6) == 0) 100 else rnd.nextInt(9); db.saveTabs(id, someTabs(k), if (k == 0) -1 else rnd.nextInt(k)); tabs[id] = k }
+                    else -> {
+                        val id = pick()
+                        db.touch(id, clock)
+                        order.remove(id)
+                        order.add(id)
+                        lastUsed[id] = clock.coerceIn(1, Db.MAX_TIME)
+                        opens++
+                        if (clock in 0 until Db.MAX_TIME) clock += rnd.nextInt(600_000)
+                    }
+                }
+                if (step % 250 == 0) assertEquals("the latest after $step actions", order.lastOrNull() ?: 0L, db.latestOpened())
+            }
+        }
+        val seen = HashMap<Long, Pair<Int, Long>>()
+        val scanMs = time { db.query("").use { c -> while (c.moveToNext()) seen[c.getLong(0)] = c.getInt(5) to c.getLong(4) } }
+        assertEquals(alive.size, seen.size)
+        for (id in alive) {
+            assertEquals("tabs of $id", tabs[id], seen[id]!!.first)
+            assertEquals("last opened of $id", lastUsed[id] ?: 0L, seen[id]!!.second)
+        }
+        assertEquals(order.last(), db.latestOpened())
+        val kept = db.readableDatabase.rawQuery("SELECT _id FROM profiles WHERE opened > 0 ORDER BY opened", null).use { c -> ArrayList<Long>().apply { while (c.moveToNext()) add(c.getLong(0)) } }
+        assertEquals("the whole order of opening survived the clock", order, kept)
+
+        // 2. Every row of the real screen shows what the model says, and exactly one is marked.
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+        idle()
+        val list = profileList(screen.get())
+        assertEquals(alive.size, list.adapter.count)
+        var marked = 0
+        val drawMs = time {
+            var row: View? = null
+            val now = System.currentTimeMillis()
+            for (i in 0 until list.adapter.count) {
+                row = list.adapter.getView(i, row, list)
+                val id = list.adapter.getItemId(i)
+                val want = Ago.line(tabs[id]!!, lastUsed[id] ?: 0L, id == order.last(), now)
+                val shown = texts(row!!)
+                if (!shown.contains(want)) error("row of profile $id shows $shown, expected '$want'")
+                if (shown.any { it.contains("Terakhir dibuka") }) marked++
+            }
+        }
+        assertEquals(1, marked)
+
+        // 3. The list is reloaded and drawn again and again while another thread opens profiles,
+        //    saves tabs, and makes and deletes profiles underneath it.
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val writes = AtomicInteger()
+        val scratch = Collections.synchronizedList(ArrayList<Long>())
+        val writer = thread {
+            val r = Random(9)
+            try {
+                while (!stop.get()) {
+                    val id = alive[r.nextInt(alive.size)]
+                    when (r.nextInt(6)) {
+                        0 -> db.saveTabs(id, someTabs(r.nextInt(40)), 0)
+                        1 -> scratch.add(db.insert("Sementara", ""))
+                        2 -> if (scratch.isNotEmpty()) db.delete(scratch.removeAt(0))
+                        else -> db.touch(id, if (r.nextInt(5) == 0) r.nextLong() else System.currentTimeMillis())
+                    }
+                    writes.incrementAndGet()
+                }
+            } catch (t: Throwable) {
+                failure.set(t)
+            }
+        }
+        var reloads = 0
+        val raceMs = time {
+            val until = System.currentTimeMillis() + 6000
+            while (System.currentTimeMillis() < until) {
+                screen.pause().resume()
+                idle()
+                val l = profileList(screen.get())
+                var row: View? = null
+                repeat(40) {
+                    val n = l.adapter.count
+                    if (n > 0) row = l.adapter.getView(rnd.nextInt(n), row, l)
+                }
+                reloads++
+            }
+        }
+        stop.set(true)
+        writer.join()
+        failure.get()?.let { throw AssertionError("the writer was broken", it) }
+        assertTrue("the race barely ran: reloads=$reloads writes=${writes.get()}", reloads > 20 && writes.get() > 500)
+        db.deleteMany(ArrayList(scratch))
+        // Afterwards the list still agrees with the tables, row by row.
+        db.query("").use { c ->
+            assertEquals(alive.size, c.count)
+            while (c.moveToNext()) assertEquals("tabs of ${c.getLong(0)}", db.tabs(c.getLong(0)).first.size, c.getInt(5))
+        }
+        assertEquals(1, db.readableDatabase.compileStatement("SELECT COUNT(*) FROM profiles WHERE opened = (SELECT MAX(opened) FROM profiles)").simpleQueryForLong())
+        screen.get().finish()
+
+        // 4. All of it through a backup into an empty app.
+        val counts = db.query("").use { c -> ArrayList<Pair<Int, Long>>().apply { while (c.moveToNext()) add(c.getInt(5) to c.getLong(4)) } }
+        val file = ByteArrayOutputStream()
+        val exportMs = time { Backup.export(ctx, file, "") {} }
+        reset()
+        val back = Db.get(ctx)
+        val importMs = time { Backup.importMerge(ctx, BufferedInputStream(ByteArrayInputStream(file.toByteArray())), "") {} }
+        val now = System.currentTimeMillis()
+        back.query("").use { c ->
+            assertEquals(counts.size, c.count)
+            var i = 0
+            while (c.moveToNext()) {
+                val (k, used) = counts[i++]
+                assertEquals("tabs of imported profile $i", k, c.getInt(5))
+                // The time comes back as it was. Only a time that had not come yet when the file was read
+                // is pulled back to that moment (the test's clock and the app's are not the same clock here).
+                val got = c.getLong(4)
+                val want = used.coerceAtLeast(0)
+                if (got != want) assertTrue("last opened of imported profile $i: $got, was $want", want > now - 600_000 && got in (now - 600_000)..want)
+            }
+        }
+        report("tabs_last_opened profiles=${alive.size} actions=20000 opens=$opens clock_jumps=$jumps ms=$opsMs scan_ms=$scanMs draw_all_rows_ms=$drawMs race_reloads=$reloads race_writes=${writes.get()} race_ms=$raceMs export_ms=$exportMs import_ms=$importMs")
+    }
+
+    @Test
+    fun aProfileThatCouldNotBeOpenedIsNotMarkedAsOpened() {
+        // This machine has no WebView that supports separate profiles, which is exactly the case of a
+        // phone whose WebView is too old: the browser screen shows a message and opens nothing.
+        // Such a visit must not count as "opened", and must not invent tabs.
+        val db = Db.get(ctx)
+        val a = db.insert("A", "")
+        val b = db.insert("B", "")
+        val browser = Robolectric.buildActivity(BrowserActivity::class.java, Intent(ctx, BrowserActivity::class.java).putExtra("id", b)).setup()
+        idle()
+        browser.pause()
+        idle()
+        val tabs = db.query("").use { c -> HashMap<Long, Int>().apply { while (c.moveToNext()) put(c.getLong(0), c.getInt(5)) } }
+        assertEquals(mapOf(a to 0, b to 0), tabs)
+        assertEquals(listOf(0L, 0L, 0L), listOf(db.lastUsed(a), db.lastUsed(b), db.latestOpened()))
+        browser.stop().destroy()
+    }
 }

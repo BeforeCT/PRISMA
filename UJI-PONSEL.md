@@ -35,6 +35,8 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 
 9. Buat 5 profil, hapus semuanya, lalu buat dua profil satu per satu dan beberapa lewat Massal. Nomornya harus mulai lagi dari 1 dan berurutan (1, 2, lalu 3 dan seterusnya), bukan melompat.
 
+10. **Jumlah tab dan terakhir dibuka.** Buat profil baru: di bawahnya harus tertulis `0 tab · Belum pernah dibuka`. Buka profil itu, buka dua tab (misalnya Google dan Facebook), lalu keluar. Yang diharapkan: `2 tab · Terakhir dibuka baru saja` berwarna biru. Buka profil lain sebentar lalu keluar: penanda `Terakhir dibuka` pindah ke profil itu, dan profil pertama menjadi `2 tab · Dibuka … menit lalu`. Tutup satu tab di profil pertama lalu keluar: angkanya menjadi 1.
+
 ## 3. Memori dan proses WebView
 
 1. Di satu profil buka 15 tab situs berat (YouTube, X, Facebook, peta). Berpindah antar tab.
