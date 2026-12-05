@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.CursorAdapter
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -31,6 +32,13 @@ class MainActivity : Activity() {
     private lateinit var adapter: ProfileAdapter
     private lateinit var empty: View
     private var filter = ""
+    /** Order, narrowing and group of the list. The order is remembered between starts. */
+    private var show = Show()
+    private lateinit var sortChip: TextView
+    private lateinit var onlyChip: TextView
+    private lateinit var groupChip: TextView
+    /** The proxy check that is under way, if any. */
+    private var checking: ProxyCheck.Run? = null
     private var pendingPassword = ""
     /** The profile being exported on its own while the file picker is open. */
     private var pendingProfile = 0L
@@ -47,7 +55,7 @@ class MainActivity : Activity() {
     /** The profile opened most recently, marked in the list; 0 when none has been opened. */
     private var latest = 0L
 
-    private class Row(val avatar: TextView, val name: TextView, val detail: TextView, val info: TextView, val dot: View, val toggle: Toggle, val chevron: View, val check: ImageView)
+    private class Row(val avatar: TextView, val name: TextView, val tag: TextView, val detail: TextView, val info: TextView, val dot: View, val toggle: Toggle, val more: View, val check: ImageView)
 
     private inner class ProfileAdapter(ctx: Context) : CursorAdapter(ctx, null, 0) {
         override fun newView(ctx: Context, c: Cursor, parent: ViewGroup): View {
@@ -57,13 +65,23 @@ class MainActivity : Activity() {
             val detail = ctx.text("", Type.Footnote, ctx.pal.label2, 1)
             // How many tabs the profile holds and when it was last opened.
             val info = ctx.text("", Type.Footnote, ctx.pal.label2, 1).apply { setPadding(0, ctx.dp(3), 0, 0) }
+            // The group the profile is in.
+            val tag = ctx.text("", Type.Caption, ctx.pal.label2, 1).apply {
+                setPadding(ctx.dp(7), ctx.dp(2), ctx.dp(7), ctx.dp(2))
+                maxWidth = ctx.dp(96)
+                visibility = View.GONE
+            }
             val dot = View(ctx)
             val toggle = Toggle(ctx)
             card.addView(avatar)
             card.addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(ctx.dp(12), 0, ctx.dp(8), 0)
-                addView(name)
+                addView(LinearLayout(ctx).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(tag, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ctx.dp(6) })
+                })
                 addView(LinearLayout(ctx).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(0, ctx.dp(5), 0, 0)
@@ -73,8 +91,15 @@ class MainActivity : Activity() {
                 addView(info)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(toggle)
-            val chevron = ImageView(ctx).apply { setImageDrawable(Icon(Glyph.Chevron, ctx.pal.label3, 2.2f)) }
-            card.addView(chevron, LinearLayout.LayoutParams(ctx.dp(20), ctx.dp(20)).apply { marginStart = ctx.dp(4) })
+            // Three dots that open the profile's menu, so it does not take a long press to find it.
+            val more = ImageView(ctx).apply {
+                setImageDrawable(Icon(Glyph.More, ctx.pal.label2))
+                val pad = ctx.dp(7)
+                setPadding(pad, pad, pad, pad)
+                background = ctx.pressable(null, ctx.dpf(19f))
+                contentDescription = "Pengaturan profil"
+            }
+            card.addView(more, LinearLayout.LayoutParams(ctx.dp(38), ctx.dp(38)).apply { marginStart = ctx.dp(2) })
             // The tick shown in place of the switch and the arrow while picking.
             val check = ImageView(ctx).apply {
                 val pad = ctx.dp(4)
@@ -82,7 +107,7 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             card.addView(check, LinearLayout.LayoutParams(ctx.dp(26), ctx.dp(26)).apply { marginStart = ctx.dp(4) })
-            frame.tag = Row(avatar, name, detail, info, dot, toggle, chevron, check)
+            frame.tag = Row(avatar, name, tag, detail, info, dot, toggle, more, check)
             return frame
         }
 
@@ -98,16 +123,28 @@ class MainActivity : Activity() {
             row.avatar.text = name.trim().take(1).uppercase().ifEmpty { "#" }
             row.avatar.background = rounded(p.avatars[(id % p.avatars.size).toInt()], ctx.dpf(20f))
             val has = proxy.isNotBlank()
+            val group = c.getString(6)
+            row.tag.visibility = if (group.isEmpty()) View.GONE else View.VISIBLE
+            if (group.isNotEmpty()) {
+                val colour = p.avatars[((c.getInt(7) % p.avatars.size) + p.avatars.size) % p.avatars.size]
+                row.tag.text = group
+                row.tag.setTextColor(colour)
+                row.tag.background = rounded(colour and 0x00FFFFFF or 0x26000000, ctx.dpf(8f))
+            }
+            // What the last check of this proxy found, in front of the proxy itself.
+            val state = c.getInt(8)
+            val checked = ProxyCheck.label(state, c.getInt(9), c.getString(10)).let { if (it.isEmpty()) "" else "$it · " }
             fun status(on: Boolean) {
-                row.detail.text = if (!has) "Tanpa proxy" else if (on) maskProxy(proxy) else "Proxy mati · ${maskProxy(proxy)}"
-                row.dot.background = rounded(if (has && on) p.green else if (has) p.orange else p.label3, ctx.dpf(4f))
+                row.detail.text = if (!has) "Tanpa proxy" else (if (on) "" else "Proxy mati · ") + checked + maskProxy(proxy)
+                row.dot.background = rounded(if (!has) p.label3 else if (!on) p.orange else if (state == ProxyCheck.DEAD) p.red else p.green, ctx.dpf(4f))
             }
             status(on)
             val isLatest = id == latest
             row.info.text = Ago.line(c.getInt(5), c.getLong(4), isLatest, System.currentTimeMillis())
             // The one opened last stands out, so it is found at a glance.
             row.info.setTextColor(if (isLatest) p.tint else p.label2)
-            row.chevron.visibility = if (picking) View.GONE else View.VISIBLE
+            row.more.visibility = if (picking) View.GONE else View.VISIBLE
+            row.more.setOnClickListener { rowMenu(id) }
             row.check.visibility = if (picking) View.VISIBLE else View.GONE
             if (picking) {
                 val ticked = id in picked
@@ -166,9 +203,15 @@ class MainActivity : Activity() {
             barItem(Glyph.List, "Massal") { bulkAdd() },
             barItem(Glyph.Upload, "Ekspor") { exportMenu() },
             barItem(Glyph.Download, "Impor") { pickImport() },
+            barItem(Glyph.Shield, "Cek proxy") { askCheck() },
         )
+        show = Show(sort = Show.Sort.values().firstOrNull { it.name == getSharedPreferences(PREFS, MODE_PRIVATE).getString("sort", null) } ?: Show.Sort.Created)
+        sortChip = chip { sortMenu() }
+        onlyChip = chip { onlyMenu() }
+        groupChip = chip { groupMenu() }
         pickBar = glassBar(
             barItem(Glyph.List, "Pilih semua") { pickAll() },
+            barItem(Glyph.More, "Aksi") { pickedMenu() },
             barItem(Glyph.Close, "Hapus", pal.red) { deletePicked() },
             barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
         ).apply { visibility = View.GONE }
@@ -181,6 +224,16 @@ class MainActivity : Activity() {
                 filter = it
                 reload()
             }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(4), dp(16), dp(6)) })
+            addView(HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+                setPadding(dp(16), dp(2), dp(16), dp(4))
+                addView(LinearLayout(context).apply {
+                    addView(sortChip)
+                    addView(onlyChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                    addView(groupChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                })
+            })
             addView(FrameLayout(context).apply {
                 addView(list, FrameLayout.LayoutParams(-1, -1))
                 addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -212,6 +265,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        checking?.cancel()
         adapter.changeCursor(null)
         super.onDestroy()
     }
@@ -231,13 +285,17 @@ class MainActivity : Activity() {
     private fun reload() {
         toggled.clear()
         latest = db.latestOpened()
-        adapter.changeCursor(db.query(filter))
+        // The group being shown may have been deleted, or replaced by a restore.
+        val group = if (show.group > 0) db.group(show.group) else null
+        if (show.group > 0 && group == null) show = show.copy(group = Show.ALL)
+        paintChips(group)
+        adapter.changeCursor(db.query(filter, show))
         val total = db.count()
         header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"
         header.subtitleView.text = when {
             picking -> "Ketuk profil untuk memilih. Pilih semua mengikuti pencarian."
             total == 0L -> "Tiap profil punya cookie dan proxy sendiri"
-            filter.isBlank() -> "$total profil"
+            filter.isBlank() && show.only == Show.Only.All && show.group == Show.ALL -> "$total profil"
             else -> "${adapter.count} dari $total profil"
         }
         empty.visibility = if (total == 0L) View.VISIBLE else View.GONE
@@ -276,7 +334,7 @@ class MainActivity : Activity() {
 
     /** Ticks every profile the search currently shows; a second press unticks them. */
     private fun pickAll() {
-        val shown = db.ids(filter)
+        val shown = db.ids(filter, show)
         if (shown.isNotEmpty() && picked.containsAll(shown)) picked.removeAll(shown.toSet()) else picked.addAll(shown)
         header.titleView.text = "${picked.size} dipilih"
         adapter.notifyDataSetChanged()
@@ -301,6 +359,257 @@ class MainActivity : Activity() {
             emptyTrash()
             toast("$n profil dihapus")
         }
+    }
+
+    // ---- order, narrowing and groups ------------------------------------------------------------
+
+    private fun chip(onClick: () -> Unit) = text("", Type.Footnote, pal.label, 1).apply {
+        setPadding(dp(12), dp(7), dp(12), dp(7))
+        setOnClickListener { onClick() }
+    }
+
+    /** The three chips say what the list is showing; one that is not at its usual setting is tinted. */
+    private fun paintChips(group: Group?) {
+        fun paint(v: TextView, label: String, active: Boolean) {
+            v.text = label
+            v.contentDescription = label
+            v.setTextColor(if (active) pal.tint else pal.label)
+            v.background = pressable(rounded(if (active) pal.tint and 0x00FFFFFF or 0x26000000 else pal.fill, dpf(15f)), dpf(15f))
+        }
+        paint(sortChip, "Urut: ${show.sort.label}", show.sort != Show.Sort.Created)
+        paint(onlyChip, if (show.only == Show.Only.All) "Tampil: Semua" else show.only.label, show.only != Show.Only.All)
+        paint(groupChip, when (show.group) { Show.ALL -> "Grup: Semua"; 0L -> "Tanpa grup"; else -> "Grup: ${group?.name.orEmpty()}" }, show.group != Show.ALL)
+    }
+
+    private fun ticked(on: Boolean, label: String) = if (on) "✓ $label" else label
+
+    private fun sortMenu() = actionSheet("Urutkan", null, Show.Sort.values().map { s ->
+        Choice(ticked(s == show.sort, s.label)) {
+            show = show.copy(sort = s)
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("sort", s.name).apply()
+            reload()
+        }
+    })
+
+    private fun onlyMenu() = actionSheet("Tampilkan", null, Show.Only.values().map { o ->
+        Choice(ticked(o == show.only, o.label)) {
+            show = show.copy(only = o)
+            reload()
+        }
+    })
+
+    private fun groupMenu() {
+        val groups = db.groups()
+        val choices = ArrayList<Choice>()
+        choices.add(Choice(ticked(show.group == Show.ALL, "Semua grup")) { show = show.copy(group = Show.ALL); reload() })
+        for (g in groups) choices.add(Choice(ticked(show.group == g.id, "${g.name} (${g.size})")) { show = show.copy(group = g.id); reload() })
+        choices.add(Choice(ticked(show.group == 0L, "Tanpa grup")) { show = show.copy(group = 0); reload() })
+        choices.add(Choice("Grup baru…") { editGroup(null) { reload() } })
+        if (groups.isNotEmpty()) choices.add(Choice("Ubah atau hapus grup…") {
+            actionSheet("Ubah grup", null, db.groups().map { g -> Choice(g.name) { editGroup(g) { reload() } } })
+        })
+        actionSheet("Grup", "Profil dimasukkan ke grup lewat titik tiga di kanannya, atau lewat Pilih banyak.", choices)
+    }
+
+    /** Makes a group or changes one. [then] gets the group's id, or 0 after it was deleted. */
+    private fun editGroup(g: Group?, then: (Long) -> Unit) {
+        val name = field("Nama grup", g?.name ?: "")
+        var colour = g?.color ?: (db.groups().size % pal.avatars.size)
+        val dots = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(2)) }
+        fun paintDots() {
+            for (i in 0 until dots.childCount) dots.getChildAt(i).background = rounded(pal.avatars[i], dpf(14f), if (i == colour) pal.label else 0, dp(3))
+        }
+        pal.avatars.forEachIndexed { i, _ ->
+            dots.addView(View(this).apply {
+                contentDescription = "Warna ${i + 1}"
+                setOnClickListener { colour = i; paintDots() }
+            }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        paintDots()
+        val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
+        val sheet = Sheet(this, if (g == null) "Grup baru" else "Ubah grup")
+        sheet.add(caption("Nama"), 0).add(name, 0).add(caption("Warna"), 0).add(dots, 0).add(error, 0)
+            .action("Simpan", keepOpen = true) {
+                val n = name.text.toString().trim()
+                if (n.isEmpty()) {
+                    error.text = "Isi nama grup."
+                    return@action
+                }
+                val same = db.groupNamed(n)
+                if (same != 0L && same != g?.id) {
+                    error.text = "Sudah ada grup dengan nama itu."
+                    return@action
+                }
+                val id = try {
+                    if (g == null) db.addGroup(n, colour) else g.id.also { db.updateGroup(it, n, colour) }
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    0L
+                }
+                if (id == 0L) {
+                    error.text = "Tidak bisa menyimpan grup. Paling banyak ${Db.MAX_GROUPS} grup."
+                    return@action
+                }
+                sheet.dismiss()
+                then(id)
+            }
+        if (g != null) sheet.action("Hapus grup", filled = false, color = pal.red) {
+            confirm("Hapus grup ${g.name}?", "Profil di dalamnya tidak dihapus, hanya tidak lagi berada di grup ini.", "Hapus grup", destructive = true) {
+                db.deleteGroup(g.id)
+                then(0)
+            }
+        }
+        sheet.cancel().show()
+    }
+
+    /** After something was done to many profiles: back to the plain list. */
+    private fun done(message: String) {
+        if (picking) stopPicking() else reload()
+        toast(message)
+    }
+
+    private fun assignGroup(ids: List<Long>) {
+        fun put(group: Long, name: String) {
+            db.setGroup(ids, group)
+            done(if (group == 0L) "${ids.size} profil dikeluarkan dari grup" else "${ids.size} profil masuk grup $name")
+        }
+        val choices = ArrayList<Choice>()
+        for (g in db.groups()) choices.add(Choice(g.name) { put(g.id, g.name) })
+        choices.add(Choice("Tanpa grup") { put(0, "") })
+        choices.add(Choice("Grup baru…") { editGroup(null) { id -> db.group(id)?.let { put(it.id, it.name) } } })
+        actionSheet("Pindahkan ke grup", "${ids.size} profil", choices)
+    }
+
+    // ---- things done to the ticked profiles ------------------------------------------------------
+
+    /** The ticked profiles in the order the list shows them. */
+    private fun pickedInOrder(): List<Long> {
+        val shown = db.ids(filter, show)
+        val there = shown.toHashSet()
+        return shown.filter { it in picked } + picked.filter { it !in there }.sorted()
+    }
+
+    private fun pickedMenu() {
+        val ids = pickedInOrder()
+        if (ids.isEmpty()) {
+            toast("Belum ada profil yang dipilih")
+            return
+        }
+        actionSheet("${ids.size} profil dipilih", null, listOf(
+            Choice("Cek proxy") { checkProxies(ids) },
+            Choice("Ganti proxy") { replaceProxies(ids) },
+            Choice("Pindahkan ke grup") { assignGroup(ids) },
+            Choice("Tutup semua tab") { closeTabs(ids) },
+        ))
+    }
+
+    private fun closeTabs(ids: List<Long>) {
+        val n = ids.size
+        confirm(
+            if (n == 1) "Tutup semua tab profil ini?" else "Tutup semua tab $n profil?",
+            "Tab yang tersimpan dihapus, dan profil mulai lagi dari halaman awalnya. Cookie dan login tidak berubah.", "Tutup semua tab", destructive = true,
+        ) {
+            try {
+                db.clearTabs(ids)
+            } catch (_: android.database.sqlite.SQLiteException) {
+                notice("Tidak bisa menutup tab", "Penyimpanan perangkat bermasalah atau penuh. Tidak ada yang diubah.")
+                return@confirm
+            }
+            done(if (n == 1) "Tab ditutup" else "Tab $n profil ditutup")
+        }
+    }
+
+    private fun replaceProxies(ids: List<Long>) {
+        val n = ids.size
+        val lines = field("Satu proxy per baris", "", multiline = true).apply { minLines = 4 }
+        val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
+        val sheet = Sheet(this, "Ganti proxy $n profil")
+        sheet.add(caption("Daftar proxy baru"), 0).add(lines, 0)
+            .add(text("Proxy dibagikan berurutan mengikuti urutan profil di daftar. Kalau proxy lebih sedikit dari profil, dipakai bergiliran. Cookie dan login tidak berubah.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
+            })
+            .add(error, 0)
+            .action("Ganti proxy", keepOpen = true) {
+                val plan = Bulk.spread(n, lines.text.toString()) { Native.normalize(it) }
+                if (plan.error != null) {
+                    error.text = plan.error
+                    return@action
+                }
+                try {
+                    db.setProxies(ids.zip(plan.proxies))
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    error.text = "Tidak bisa menyimpan. Periksa sisa penyimpanan perangkat. Tidak ada proxy yang diganti."
+                    return@action
+                }
+                sheet.dismiss()
+                if (picking) stopPicking() else reload()
+                val notes = ArrayList<String>()
+                if (plan.given < n) notes.add("${plan.given} proxy dipakai bergiliran oleh $n profil, jadi beberapa profil berbagi IP.")
+                else if (plan.given > n) notes.add("Hanya $n proxy pertama yang dipakai dari ${plan.given}.")
+                if (plan.bad.isNotEmpty()) notes.add("${plan.bad.size} baris tidak valid dan dilewati:\n${plan.bad.take(5).joinToString("\n")}")
+                if (notes.isEmpty()) toast("Proxy $n profil diganti") else notice("Proxy $n profil diganti", notes.joinToString("\n\n"))
+            }.cancel().show()
+    }
+
+    // ---- checking many proxies -------------------------------------------------------------------
+
+    /** Asks before checking the proxies of every profile the list shows. */
+    private fun askCheck() {
+        val ids = db.ids(filter, show)
+        val proxies = db.proxiesOf(ids).size
+        if (proxies == 0) {
+            toast("Tidak ada proxy untuk dicek")
+            return
+        }
+        confirm("Cek $proxies proxy?", "Proxy dari ${ids.size} profil yang sedang tampil dicoba satu per satu lewat ip-api.com. Hasilnya muncul di bawah nama tiap profil.", "Mulai cek") { checkProxies(ids) }
+    }
+
+    private fun checkProxies(ids: List<Long>) {
+        if (checking != null) return
+        val proxies = db.proxiesOf(ids)
+        if (proxies.isEmpty()) {
+            toast("Tidak ada proxy untuk dicek")
+            return
+        }
+        val total = proxies.size
+        var ok = 0
+        var slow = 0
+        var dead = 0
+        val progress = text("0 dari $total", Type.Body).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) }
+        val sheet = Sheet(this, "Mengecek proxy", "Biarkan layar ini terbuka sampai selesai. Proxy yang tidak menjawab dalam ${ProxyCheck.TIMEOUT_MS / 1000} detik dianggap tidak tersambung.")
+        var run: ProxyCheck.Run? = null
+        sheet.add(progress).action("Berhenti", filled = false, color = pal.red) { run?.cancel() }
+        sheet.dialog.setCanceledOnTouchOutside(false)
+        sheet.dialog.setOnCancelListener { run?.cancel() }
+        sheet.show()
+        run = ProxyCheck.start(proxies, { proxy, r ->
+            try {
+                db.setCheck(proxy, r.state, r.ms, r.country)
+            } catch (_: android.database.sqlite.SQLiteException) {
+                // The result is lost; the proxy can be checked again.
+            }
+            ui.post {
+                when (r.state) { ProxyCheck.OK -> ok++; ProxyCheck.SLOW -> slow++; else -> dead++ }
+                progress.text = "${ok + slow + dead} dari $total · $dead tidak tersambung"
+            }
+        }) {
+            ui.post {
+                checking = null
+                if (isDestroyed) return@post
+                sheet.dismiss()
+                if (picking) stopPicking() else reload()
+                val tried = ok + slow + dead
+                val summary = Sheet(
+                    this, "Cek proxy selesai",
+                    "$ok tersambung · $slow lambat · $dead tidak tersambung" + if (tried < total) "\n\nDihentikan setelah $tried dari $total proxy." else "",
+                )
+                if (dead > 0) summary.action("Tampilkan yang tidak tersambung") {
+                    show = show.copy(only = Show.Only.Dead, group = Show.ALL)
+                    reload()
+                }
+                summary.cancel("Tutup").show()
+            }
+        }
+        checking = run
     }
 
     private var lastOpen = 0L
@@ -359,6 +668,9 @@ class MainActivity : Activity() {
             Choice("Buka") { open(id) },
             Choice("Edit") { edit(id) },
             Choice("Cookie") { startActivity(Intent(this, CookiesActivity::class.java).putExtra("id", id)) },
+            Choice("Pindahkan ke grup") { assignGroup(listOf(id)) },
+            Choice("Cek proxy") { checkProxies(listOf(id)) },
+            Choice("Tutup semua tab") { closeTabs(listOf(id)) },
             Choice("Ekspor profil ini") { exportOne(id) },
             Choice("Pilih banyak") { startPicking(id) },
             Choice("Duplikat beserta cookie") {
@@ -370,6 +682,7 @@ class MainActivity : Activity() {
                     db.setTz(copy, p.tz)
                     // The copy keeps the setting but gets a fingerprint of its own, like any new profile.
                     db.setFpOn(copy, p.fpOn)
+                    db.setGroup(listOf(copy), db.groupOf(id))
                     db.jar(id)?.let { j -> db.setJar(copy, j.first, true) }
                     db.ownBookmarks(id).forEach { db.addBookmark(copy, it.title, it.url) }
                     if (!isDestroyed) reload()
@@ -783,6 +1096,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val PREFS = "list"
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11
         private const val REQ_EXPORT_ONE = 12

@@ -77,6 +77,13 @@ class ScreensTest {
         db.saveTabs(2, listOf(SavedTab("https://ads.example.com/", "Iklan")), 0)
         db.touch(3, at - 5 * 60_000L - 900)
         db.saveTabs(3, listOf(SavedTab("https://x.com/home", "X"), SavedTab("https://x.com/messages", "Pesan")), 1)
+        // Groups, and what a proxy check found.
+        db.setGroup(listOf(1L, 4L), db.addGroup("Toko", 3))
+        db.setGroup(listOf(2L), db.addGroup("Iklan", 4))
+        db.setGroup(listOf(7L), db.addGroup("Klien Surabaya Timur", 2))
+        db.setCheck(db.profile(1)!!.proxy, ProxyCheck.OK, 320, "ID")
+        db.setCheck(db.profile(4)!!.proxy, ProxyCheck.SLOW, 4200, "US")
+        db.setCheck(db.profile(6)!!.proxy, ProxyCheck.DEAD, 0, "")
         db.addBookmark(0, "X", "https://x.com/home")
         db.addBookmark(0, "Gmail", "https://mail.google.com/mail/u/0/")
         db.addBookmark(0, "Tokopedia Seller", "https://seller.tokopedia.com/")

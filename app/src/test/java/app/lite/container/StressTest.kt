@@ -903,6 +903,8 @@ class StressTest {
         CookieSources.open = { _, _ -> Monkey.FakeCookies(400) }
         // "Tes proxy" starts a real network probe; everything else is fair game.
         val skip = listOf("Tes proxy")
+        // The bulk check gets answers made up here, some of them late, instead of a network.
+        ProxyCheck.probe = { proxy, _ -> if (proxy.hashCode() % 3 == 0) "ERR\nuji" else "OK\n${(proxy.hashCode() and 0xFFF)}\n$proxy\n{\"countryCode\":\"ID\"}" }
         var presses = 0
         val took = time {
             for (seed in 1L..6L) {
@@ -1396,5 +1398,246 @@ class StressTest {
         assertEquals(mapOf(a to 0, b to 0), tabs)
         assertEquals(listOf(0L, 0L, 0L), listOf(db.lastUsed(a), db.lastUsed(b), db.latestOpened()))
         browser.stop().destroy()
+    }
+
+    // ---- order, narrowing, groups, and things done to many profiles --------------------------------
+
+    @Test
+    fun listViewsAndBulkActionsHoldUpUnderLoad() {
+        val db = Db.get(ctx)
+        val rnd = Random(41)
+        class M(val id: Long, var name: String, var proxy: String, var on: Boolean = true, var group: Long = 0, var tabs: Int = 0, var opened: Long = 0, var state: Int = 0, var ms: Int = 0)
+        val model = LinkedHashMap<Long, M>()
+        val pool = (0 until 300).map { "socks5://u$it:p@10.1.${it / 250}.${it % 250}:1080" }
+        db.writableDatabase.beginTransaction()
+        repeat(5000) {
+            val name = when (it % 5) { 0 -> "Akun ${it / 5 + 1}"; 1 -> "akun ${it / 5 + 1}"; 2 -> "Toko ${rnd.nextInt(50)}"; 3 -> "Z%_'\\ $it"; else -> "Profil ${it + 1}" }
+            val proxy = if (it % 4 == 0) "" else pool[rnd.nextInt(pool.size)]
+            val id = db.insert(name, proxy)
+            model[id] = M(id, name, proxy)
+        }
+        db.writableDatabase.setTransactionSuccessful()
+        db.writableDatabase.endTransaction()
+        val groups = (0 until 12).map { db.addGroup("Grup $it", it) }
+        val tab = SavedTab("https://t.example/", "t")
+        var clock = 0L
+
+        fun expected(show: Show, filter: String): List<Long> {
+            val rows = model.values.filter { m ->
+                (filter.isBlank() || m.name.lowercase().contains(filter.trim().lowercase()) || m.proxy.lowercase().contains(filter.trim().lowercase())) &&
+                    (show.group == Show.ALL || m.group == show.group) &&
+                    when (show.only) {
+                        Show.Only.All -> true
+                        Show.Only.Never -> m.opened == 0L
+                        Show.Only.Tabs -> m.tabs > 0
+                        Show.Only.ProxyOff -> m.proxy.isNotEmpty() && !m.on
+                        Show.Only.NoProxy -> m.proxy.isEmpty()
+                        Show.Only.Dead -> m.proxy.isNotEmpty() && m.state == ProxyCheck.DEAD
+                        Show.Only.Slow -> m.proxy.isNotEmpty() && m.state == ProxyCheck.SLOW
+                    }
+            }
+            return when (show.sort) {
+                Show.Sort.Created -> rows.sortedBy { it.id }
+                Show.Sort.Opened -> rows.sortedWith(compareByDescending<M> { it.opened }.thenBy { it.id })
+                Show.Sort.Tabs -> rows.sortedWith(compareByDescending<M> { it.tabs }.thenBy { it.id })
+                Show.Sort.Speed -> rows.sortedWith(compareBy<M> { when (it.state) { 1 -> 0; 2 -> 1; 0 -> 2; else -> 3 } }.thenBy { if (it.state == 1 || it.state == 2) it.ms else 0 }.thenBy { it.id })
+                Show.Sort.Name -> rows.sortedWith(
+                    compareBy<M> { it.name.trimEnd { ch -> ch in '0'..'9' }.lowercase() }.thenBy { it.name.takeLastWhile { ch -> ch in '0'..'9' }.toLongOrNull() ?: 0L }.thenBy { it.name }.thenBy { it.id }
+                )
+            }.map { it.id }
+        }
+
+        // 1. Six thousand random changes, with every way of showing the list checked against a plain model along the way.
+        var views = 0
+        val searches = listOf("", "", "akun", "AKUN 1", "10.1.0", "%", "_", "'", "\\", "toko 4", "zzz-tidak-ada", "  profil 12 ")
+        val changeMs = time {
+            repeat(6000) { step ->
+                val m = model.values.elementAt(rnd.nextInt(model.size))
+                when (rnd.nextInt(12)) {
+                    0, 1 -> { clock += 1 + rnd.nextInt(5); db.touch(m.id, clock); m.opened = maxOf(clock, (model.values.maxOf { it.opened }) + 1); clock = m.opened }
+                    2, 3 -> { val k = rnd.nextInt(6); db.saveTabs(m.id, List(k) { tab }, 0); m.tabs = k }
+                    4 -> { m.on = !m.on; db.setProxyOn(m.id, m.on) }
+                    5 -> {
+                        val some = List(1 + rnd.nextInt(40)) { model.values.elementAt(rnd.nextInt(model.size)) }
+                        val g = if (rnd.nextInt(4) == 0) 0L else groups[rnd.nextInt(groups.size)]
+                        db.setGroup(some.map { it.id }, g)
+                        some.forEach { it.group = g }
+                    }
+                    6, 7 -> {
+                        val proxy = pool[rnd.nextInt(pool.size)]
+                        val state = 1 + rnd.nextInt(3)
+                        val ms = if (state == ProxyCheck.DEAD) 0 else rnd.nextInt(9000)
+                        db.setCheck(proxy, state, ms, "ID")
+                        model.values.filter { it.proxy == proxy }.forEach { it.state = state; it.ms = ms }
+                    }
+                    8 -> {
+                        val some = List(1 + rnd.nextInt(30)) { model.values.elementAt(rnd.nextInt(model.size)) }.distinctBy { it.id }
+                        val plan = Bulk.spread(some.size, (0 until 1 + rnd.nextInt(5)).joinToString("\n") { pool[rnd.nextInt(pool.size)] } + "\nbukan proxy\n") { Core.normalize(it) }
+                        assertEquals(null, plan.error)
+                        db.setProxies(some.map { it.id }.zip(plan.proxies))
+                        some.zip(plan.proxies).forEach { (p, proxy) -> if (p.proxy != proxy) { p.proxy = proxy; p.state = 0; p.ms = 0 } }
+                    }
+                    9 -> {
+                        val some = List(1 + rnd.nextInt(60)) { model.values.elementAt(rnd.nextInt(model.size)) }
+                        db.clearTabs(some.map { it.id })
+                        some.forEach { it.tabs = 0 }
+                    }
+                    10 -> if (model.size > 4200) {
+                        val gone = List(1 + rnd.nextInt(8)) { model.values.elementAt(rnd.nextInt(model.size)).id }.distinct()
+                        db.deleteMany(gone)
+                        gone.forEach { model.remove(it) }
+                    }
+                    else -> {
+                        val name = if (rnd.nextBoolean()) "Akun ${rnd.nextInt(2000)}" else junk(rnd, 6).take(30).replace("\u0000", "")
+                        val proxy = if (rnd.nextInt(3) == 0) m.proxy else if (rnd.nextInt(4) == 0) "" else pool[rnd.nextInt(pool.size)]
+                        db.update(m.id, name.ifBlank { "x" }, proxy, "", "")
+                        // What the row holds is what the list sorts by.
+                        m.name = db.profile(m.id)!!.name
+                        if (m.proxy != proxy) { m.proxy = proxy; m.state = 0; m.ms = 0 }
+                    }
+                }
+                if (step % 40 == 0) {
+                    val sort = Show.Sort.values()[rnd.nextInt(Show.Sort.values().size)]
+                    val show = Show(
+                        // Names typed by the monkey hold characters whose order SQLite and Kotlin need not agree on.
+                        if (sort == Show.Sort.Name) Show.Sort.Created else sort,
+                        Show.Only.values()[rnd.nextInt(Show.Only.values().size)],
+                        when (rnd.nextInt(4)) { 0 -> 0L; 1 -> groups[rnd.nextInt(groups.size)]; else -> Show.ALL },
+                    )
+                    val filter = searches[rnd.nextInt(searches.size)]
+                    val want = expected(show, filter)
+                    assertEquals("after $step changes: $show '$filter'", want, db.ids(filter, show))
+                    views++
+                }
+            }
+        }
+        // Ordering by name on its own, with names the two sides agree on.
+        db.writableDatabase.execSQL("DELETE FROM profiles WHERE name NOT GLOB 'Akun [0-9]*' AND name NOT GLOB 'akun [0-9]*' AND name NOT GLOB 'Toko [0-9]*' AND name NOT GLOB 'Profil [0-9]*'")
+        model.values.removeAll { m -> !Regex("(Akun|akun|Toko|Profil) [0-9]+").matches(m.name) }
+        // The rows were removed behind the app's back, so their tabs are cleared the same way.
+        db.writableDatabase.execSQL("DELETE FROM tabs WHERE pid NOT IN (SELECT _id FROM profiles)")
+        assertEquals(model.size.toLong(), db.count())
+        assertTrue("too few left to mean anything: ${model.size}", model.size > 1500)
+        val nameMs = time { for (only in Show.Only.values()) assertEquals("by name, $only", expected(Show(Show.Sort.Name, only), ""), db.ids("", Show(Show.Sort.Name, only))) }
+        val slowest = Show.Sort.values().maxOf { sort -> time { db.query("", Show(sort, Show.Only.All)).use { c -> while (c.moveToNext()) c.getString(6) } } }
+
+        // 2. The same things through the real screen: tick everything, new proxies, a group, a check, tabs.
+        ProxyCheck.probe = { proxy, _ ->
+            when (proxy.hashCode().mod(5)) {
+                0 -> "ERR\nrefused"
+                1 -> throw IllegalStateException("boom")
+                2 -> "OK\n${3000 + proxy.hashCode().mod(4000)}\n$proxy\n{\"countryCode\":\"US\"}"
+                else -> "OK\n${proxy.hashCode().mod(900)}\n$proxy\n{\"countryCode\":\"id\"}"
+            }
+        }
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+        idle()
+        val main = screen.get()
+        fun described(what: String) = all(content(main), View::class.java).first { it.contentDescription?.toString() == what }
+        val total = model.size
+        described("Pilih banyak").performClick()
+        idle()
+        tap(content(main), "Pilih semua")
+        assertTrue(texts(content(main)).contains("$total dipilih"))
+        // New proxies for all of them: 120 lines, a few of them rubbish.
+        val fresh = (0 until 120).map { "http://baru$it.example:${8000 + it}" }
+        tap(content(main), "Aksi")
+        tap(sheet(), "Ganti proxy")
+        all(sheet(), EditText::class.java).single().setText((fresh + listOf("ini bukan proxy", "ftp://x:1", "")).shuffled(rnd).joinToString("\n"))
+        val replaceMs = time { tap(sheet(), "Ganti proxy") }
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Proxy $total profil diganti"))
+        dialog()!!.dismiss()
+        idle()
+        val now = db.ids("").map { db.profile(it)!!.proxy }
+        assertEquals("every profile has one of the new proxies", fresh.toSet(), now.toSet())
+        assertTrue("handed out evenly", now.groupingBy { it }.eachCount().values.let { it.max() - it.min() <= 1 })
+        assertEquals("the old check results went with the old proxies", 0L, db.readableDatabase.compileStatement("SELECT COUNT(*) FROM profiles WHERE px_state <> 0 OR px_ms <> 0 OR px_cc <> ''").simpleQueryForLong())
+        assertFalse("ticking ends when the work is done", texts(content(main)).any { it.endsWith("dipilih") })
+        // All of them into a new group.
+        described("Pilih banyak").performClick()
+        idle()
+        tap(content(main), "Pilih semua")
+        tap(content(main), "Aksi")
+        tap(sheet(), "Pindahkan ke grup")
+        tap(sheet(), "Grup baru…")
+        all(sheet(), EditText::class.java).single().setText("Semua akun")
+        tap(sheet(), "Simpan")
+        val made = db.groupNamed("semua AKUN")
+        assertTrue(made > 0)
+        assertEquals(total, db.ids("", Show(group = made)).size)
+        // A check of everything shown.
+        described("Cek proxy").performClick()
+        idle()
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Cek 120 proxy?"))
+        val checkMs = time {
+            tap(sheet(), "Mulai cek")
+            var waited = 0
+            while (!texts(sheet()).contains("Cek proxy selesai") && waited++ < 3000) {
+                Thread.sleep(5)
+                idle()
+            }
+        }
+        val wantStates = fresh.associateWith { p -> when (p.hashCode().mod(5)) { 0, 1 -> ProxyCheck.DEAD; 2 -> ProxyCheck.SLOW; else -> ProxyCheck.OK } }
+        val summary = "${wantStates.values.count { it == ProxyCheck.OK }} tersambung · ${wantStates.values.count { it == ProxyCheck.SLOW }} lambat · ${wantStates.values.count { it == ProxyCheck.DEAD }} tidak tersambung"
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains(summary))
+        db.readableDatabase.rawQuery("SELECT proxy, px_state, px_cc FROM profiles", null).use { c ->
+            while (c.moveToNext()) {
+                assertEquals("state of ${c.getString(0)}", wantStates[c.getString(0)], c.getInt(1))
+                assertEquals(when (c.getInt(1)) { ProxyCheck.OK -> "ID"; ProxyCheck.SLOW -> "US"; else -> "" }, c.getString(2))
+            }
+        }
+        tap(sheet(), "Tampilkan yang tidak tersambung")
+        val deadProfiles = db.ids("", Show(only = Show.Only.Dead)).size
+        assertTrue(deadProfiles > 0)
+        assertEquals(deadProfiles, profileList(main).adapter.count)
+        assertTrue(texts(content(main)).containsAll(listOf("Proxy tidak tersambung", "$deadProfiles dari $total profil")))
+        var row: View? = null
+        for (i in 0 until minOf(200, deadProfiles)) {
+            row = profileList(main).adapter.getView(i, row, profileList(main))
+            assertTrue(texts(row!!).toString(), texts(row).any { it.contains("Tidak tersambung · ") })
+        }
+        // Tabs of the ones shown are closed; the others keep theirs.
+        db.writableDatabase.beginTransaction()
+        for (id in db.ids("")) db.saveTabs(id, listOf(tab, tab), 0)
+        db.writableDatabase.setTransactionSuccessful()
+        db.writableDatabase.endTransaction()
+        described("Pilih banyak").performClick()
+        idle()
+        tap(content(main), "Pilih semua")
+        assertTrue(texts(content(main)).contains("$deadProfiles dipilih"))
+        tap(content(main), "Aksi")
+        tap(sheet(), "Tutup semua tab")
+        tap(sheet(), "Tutup semua tab")
+        assertEquals((total - deadProfiles) * 2L, db.readableDatabase.compileStatement("SELECT COUNT(*) FROM tabs").simpleQueryForLong())
+        assertEquals(0, db.ids("", Show(only = Show.Only.Dead)).count { db.tabs(it).first.isNotEmpty() })
+
+        // 3. A check is stopped half way, and another is under way when the screen is closed.
+        ProxyCheck.probe = { proxy, _ -> Thread.sleep(40); "OK\n10\n$proxy\n{}" }
+        tap(content(main), "Proxy tidak tersambung")
+        assertTrue(texts(sheet()).contains("✓ Proxy tidak tersambung"))
+        tap(sheet(), "Semua profil")
+        described("Cek proxy").performClick()
+        idle()
+        tap(sheet(), "Mulai cek")
+        Thread.sleep(120)
+        idle()
+        tap(sheet(), "Berhenti")
+        var waited = 0
+        while (!texts(sheet()).contains("Cek proxy selesai") && waited++ < 400) {
+            Thread.sleep(5)
+            idle()
+        }
+        assertTrue(texts(sheet()).toString(), texts(sheet()).any { it.contains("Dihentikan setelah") })
+        tap(sheet(), "Tutup")
+        described("Cek proxy").performClick()
+        idle()
+        tap(sheet(), "Mulai cek")
+        Thread.sleep(60)
+        screen.pause().stop().destroy()
+        Thread.sleep(300)
+        idle()
+        assertEquals("the database is whole afterwards", total.toLong(), db.count())
+        ProxyCheck.probe = { _, _ -> "ERR\nuji" }
+        report("list_views profiles=5000 changes=6000 views_checked=$views changes_ms=$changeMs by_name_ms=$nameMs slowest_full_scan_ms=$slowest replace_proxies_${total}_ms=$replaceMs check_120_proxies_ms=$checkMs dead_profiles=$deadProfiles")
     }
 }

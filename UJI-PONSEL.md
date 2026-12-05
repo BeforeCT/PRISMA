@@ -37,6 +37,12 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 
 10. **Jumlah tab dan terakhir dibuka.** Buat profil baru: di bawahnya harus tertulis `0 tab · Belum pernah dibuka`. Buka profil itu, buka dua tab (misalnya Google dan Facebook), lalu keluar. Yang diharapkan: `2 tab · Terakhir dibuka baru saja` berwarna biru. Buka profil lain sebentar lalu keluar: penanda `Terakhir dibuka` pindah ke profil itu, dan profil pertama menjadi `2 tab · Dibuka … menit lalu`. Tutup satu tab di profil pertama lalu keluar: angkanya menjadi 1.
 
+11. **Titik tiga.** Ketuk titik tiga di kanan sebuah profil: menu profil harus terbuka tanpa tekan lama, dan mengetuk bagian lain baris tetap membuka profil.
+12. **Urut dan saring.** Ketuk "Urut" → "Terakhir dibuka": profil yang baru dibuka harus di paling atas. Ketuk "Tampil" → "Belum pernah dibuka": hanya profil yang belum pernah dibuka yang tersisa. Tutup dan buka lagi aplikasinya: urutan tetap, saringan kembali ke "Semua".
+13. **Grup.** Titik tiga → "Pindahkan ke grup" → "Grup baru…", beri nama dan warna. Label grup harus muncul di samping nama. Ketuk "Grup" lalu pilih grup itu: hanya anggotanya yang tampil. Periksa apakah label, sakelar, dan titik tiga muat di layar tanpa saling menimpa.
+14. **Cek proxy massal.** Ketuk "Cek proxy" → "Mulai cek". Hitungan harus berjalan, dan setelah selesai tiap profil menampilkan negara dan waktu (misalnya `ID · 320 ms`) atau `Tidak tersambung` dengan titik merah. Bandingkan dua atau tiga hasil dengan "Tes proxy" di Edit. Coba juga "Berhenti" di tengah jalan.
+15. **Ganti proxy dan tutup tab massal.** Centang (kanan atas) → pilih beberapa profil → "Aksi" → "Ganti proxy", tempel daftar baru. Proxy tiap profil harus berganti sesuai urutan dan login tidak hilang. Lalu "Aksi" → "Tutup semua tab": jumlah tab profil terpilih menjadi 0.
+
 ## 3. Memori dan proses WebView
 
 1. Di satu profil buka 15 tab situs berat (YouTube, X, Facebook, peta). Berpindah antar tab.

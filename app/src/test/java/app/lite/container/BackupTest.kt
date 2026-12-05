@@ -1,5 +1,6 @@
 package app.lite.container
 
+import android.view.View
 import android.content.Context
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1343,5 +1344,325 @@ class BackupTest {
         assertTrue(shown().toString(), shown()[0].contains("2 tab · Dibuka 5 menit lalu"))
         assertEquals(1, shown().count { row -> row.any { it.contains("Terakhir dibuka") } })
         screen.get().finish()
+    }
+
+    @Test
+    fun orderNarrowingGroupsAndProxyActions() {
+        var db = Db.get(ctx)
+        fun ids(show: Show = Show(), filter: String = "") = db.ids(filter, show)
+        fun row(id: Long): List<String> {
+            db.query("").use { c -> while (c.moveToNext()) if (c.getLong(0) == id) return (0..10).map { c.getString(it) ?: "" } }
+            return emptyList()
+        }
+        val h1 = "socks5://h1.example:1"
+        val h2 = "http://h2.example:2"
+        val a = db.insert("Akun 2", h1)
+        val b = db.insert("Akun 10", "")
+        val c = db.insert("akun 1", h2)
+        val d = db.insert("Beta", h1)
+        val e = db.insert("Akun 007", "")
+
+        // ---- order ----
+        assertEquals(listOf(a, b, c, d, e), ids())
+        assertEquals("a number at the end counts as a number", listOf(c, a, e, b, d), ids(Show(Show.Sort.Name)))
+        db.touch(b, 100)
+        db.touch(d, 50)
+        assertEquals("opened last comes first, never opened keep their order", listOf(d, b, a, c, e), ids(Show(Show.Sort.Opened)))
+        val tab = SavedTab("https://t.example/", "t")
+        db.saveTabs(c, listOf(tab, tab, tab), 0)
+        db.saveTabs(a, listOf(tab), 0)
+        assertEquals(listOf(c, a, b, d, e), ids(Show(Show.Sort.Tabs)))
+        // The cursor of the list is in the same order as the ids.
+        for (sort in Show.Sort.values()) for (only in Show.Only.values()) {
+            val show = Show(sort, only)
+            assertEquals("$sort $only", ids(show), db.query("", show).use { cur -> ArrayList<Long>().apply { while (cur.moveToNext()) add(cur.getLong(0)) } })
+        }
+
+        // ---- narrowing ----
+        assertEquals(listOf(a, c, e), ids(Show(only = Show.Only.Never)))
+        assertEquals(listOf(a, c), ids(Show(only = Show.Only.Tabs)))
+        assertEquals(listOf(b, e), ids(Show(only = Show.Only.NoProxy)))
+        db.setProxyOn(d, false)
+        assertEquals(listOf(d), ids(Show(only = Show.Only.ProxyOff)))
+        assertTrue(ids(Show(only = Show.Only.Dead)).isEmpty() && ids(Show(only = Show.Only.Slow)).isEmpty())
+
+        // ---- what a check found ----
+        db.setCheck(h1, ProxyCheck.DEAD, 0, "")
+        assertEquals("every profile with that proxy", listOf(a, d), ids(Show(only = Show.Only.Dead)))
+        db.setCheck(h2, ProxyCheck.SLOW, 4200, "us")
+        assertEquals(listOf(c), ids(Show(only = Show.Only.Slow)))
+        assertEquals(listOf("2", "4200", "US"), row(c).subList(8, 11))
+        db.setCheck("", ProxyCheck.OK, 5, "ID")
+        assertEquals("a profile without a proxy is never marked", listOf("0", "0", ""), row(b).subList(8, 11))
+        db.setCheck(h1, ProxyCheck.OK, 300, "id")
+        assertEquals("connected and fast, slow, unchecked", listOf(a, d, c, b, e), ids(Show(Show.Sort.Speed)))
+        db.setCheck(h1, 99, -4, "Indonesia", Long.MAX_VALUE)
+        assertEquals("nonsense is kept within bounds", listOf("3", "0", ""), row(a).subList(8, 11))
+        db.setCheck(h1, ProxyCheck.OK, 300, "ID")
+        // The result belongs to the proxy that was tried.
+        db.update(a, "Akun 2", h1, "", "")
+        assertEquals("1", row(a)[8])
+        db.update(a, "Akun 2", "socks5://lain.example:9", "", "")
+        assertEquals(listOf("0", "0", ""), row(a).subList(8, 11))
+        assertEquals("1", row(d)[8])
+        db.setTz(d, "Asia/Jakarta")
+        db.setProxies(listOf(d to h1))
+        assertEquals("the same proxy again changes nothing", "Asia/Jakarta" to "1", db.profile(d)!!.tz to row(d)[8])
+        db.setProxies(listOf(d to "http://baru.example:8", 987_654L to "http://x.example:1", b to "http://b.example:3"))
+        assertEquals(listOf("http://baru.example:8", "", "0"), listOf(db.profile(d)!!.proxy, db.profile(d)!!.tz, row(d)[8]))
+        assertFalse("the switch is left as the user had it", db.profile(d)!!.proxyOn)
+        assertEquals("http://b.example:3", db.profile(b)!!.proxy)
+        assertEquals("in the order asked, each once, none for a profile without one", listOf("http://baru.example:8", "socks5://lain.example:9", h2), db.proxiesOf(listOf(d, a, e, c, a, 424_242L)))
+        assertTrue(db.proxiesOf(emptyList()).isEmpty())
+
+        // ---- groups ----
+        val g1 = db.addGroup("  Toko  ", 3)
+        assertTrue(g1 > 0)
+        assertEquals("the same name in other capitals is the same group", g1, db.addGroup("toko", 5))
+        assertEquals(0L, db.addGroup("   ", 1))
+        db.setGroup(listOf(a, b), g1)
+        assertEquals(listOf(a, b), ids(Show(group = g1)))
+        assertEquals(listOf(c, d, e), ids(Show(group = 0)))
+        assertEquals(listOf("Toko", "3"), row(a).subList(6, 8))
+        assertEquals(listOf("", "0"), row(c).subList(6, 8))
+        assertEquals(listOf("Toko" to 2), db.groups().map { it.name to it.size })
+        db.setGroup(listOf(c), 9_999)
+        assertEquals("a group that does not exist is no group", 0L, db.groupOf(c))
+        db.updateGroup(g1, "Toko A", -1)
+        assertEquals("Toko A" to 7, db.group(g1)!!.let { it.name to it.color })
+        db.updateGroup(g1, "   ", 2)
+        assertEquals("Toko A", db.group(g1)!!.name)
+        assertEquals("search, narrowing, group and order together", listOf(b), ids(Show(Show.Sort.Name, Show.Only.NoProxy.takeIf { false } ?: Show.Only.All, g1), "akun 10"))
+        assertEquals(listOf(a), ids(Show(Show.Sort.Name, Show.Only.Tabs, g1), "AKUN"))
+        val g2 = db.addGroup("x".repeat(500), 1)
+        assertEquals(40, db.group(g2)!!.name.length)
+        db.deleteGroup(g1)
+        assertEquals(listOf(0L, 0L), listOf(db.groupOf(a), db.groupOf(b)))
+        assertEquals(null, db.group(g1))
+        assertEquals(5L, db.count())
+        db.deleteGroup(g2)
+        repeat(Db.MAX_GROUPS + 20) { db.addGroup("G$it", it) }
+        assertEquals(Db.MAX_GROUPS, db.groups().size)
+        assertEquals(0L, db.addGroup("Satu lagi", 0))
+        assertTrue("one that exists is still found when the table is full", db.addGroup("g5", 0) > 0)
+        assertTrue(db.groups().all { it.color in 0..7 })
+
+        // ---- tabs of many ----
+        db.clearTabs(listOf(c, 12_345L))
+        assertTrue(db.tabs(c).first.isEmpty())
+        assertEquals(1, db.tabs(a).first.size)
+        db.clearTabs(emptyList())
+
+        // ---- new proxies for many ----
+        val norm = { s: String -> if (s.startsWith("bad")) "ERR x" else if (s == "direct") "" else s }
+        Bulk.spread(5, "p1\n\nbad1\n  p2  \ndirect\n", norm).let {
+            assertEquals(listOf("p1", "p2", "p1", "p2", "p1"), it.proxies)
+            assertEquals(listOf("bad1", "direct") to 2, it.bad to it.given)
+            assertEquals(null, it.error)
+        }
+        assertEquals(listOf("p1") to 3, Bulk.spread(1, "p1\np2\np3", norm).let { it.proxies to it.given })
+        assertEquals("Tempel minimal satu proxy.", Bulk.spread(3, " \n\n", norm).error)
+        assertEquals("a list with nothing usable must not strip the proxies", "Tidak ada baris proxy yang valid.", Bulk.spread(3, "bad\ndirect", norm).error)
+        assertTrue(Bulk.spread(0, "p1", norm).let { it.proxies.isEmpty() && it.error == null })
+        assertTrue(Bulk.spread(-9, "p1", norm).proxies.isEmpty())
+        assertEquals(1, Bulk.spread(2, "y".repeat(Db.MAX_PROXY + 1) + "\nok", norm).bad.size)
+
+        // ---- reading a reply ----
+        fun read(s: String?) = ProxyCheck.read(s).let { Triple(it.state, it.ms, it.country) }
+        assertEquals(Triple(ProxyCheck.OK, 320, "ID"), read("OK\n320\nsocks5://h:1\n{\"countryCode\":\"id\"}"))
+        assertEquals(Triple(ProxyCheck.OK, 2999, ""), read("OK\n2999\nx\n{}"))
+        assertEquals(Triple(ProxyCheck.SLOW, 3000, ""), read("OK\n3000\nx\n{\"countryCode\":\"IDN\"}"))
+        assertEquals(Triple(ProxyCheck.OK, 12, ""), read("OK\n12\nx\nnot json"))
+        assertEquals(Triple(ProxyCheck.OK, 0, ""), read("OK\n-5\nx\n{}"))
+        for (bad in listOf(null, "", "OK", "OK\n12", "OK\n12\nx", "ERR\ntimeout", "ERR\na\nb\nc", "OK\nabc\nx\n{}", "OK\n99999999999999999999\nx\n{}", "ok\n1\nx\n{}", "\u0000", "OK\n\n\n")) {
+            assertEquals("reply $bad", Triple(ProxyCheck.DEAD, 0, ""), read(bad))
+        }
+        assertEquals("ID · 320 ms", ProxyCheck.label(ProxyCheck.OK, 320, "ID"))
+        assertEquals("999 ms", ProxyCheck.label(ProxyCheck.OK, 999, ""))
+        assertEquals("1,0 dtk", ProxyCheck.label(ProxyCheck.OK, 1000, "??"))
+        assertEquals("Lambat · US · 4,2 dtk", ProxyCheck.label(ProxyCheck.SLOW, 4250, "us"))
+        assertEquals("Tidak tersambung", ProxyCheck.label(ProxyCheck.DEAD, 77, "ID"))
+        assertEquals(listOf("", "", ""), listOf(ProxyCheck.label(0, 5, "ID"), ProxyCheck.label(7, 5, "ID"), ProxyCheck.label(-1, 5, "ID")))
+        assertEquals("0 ms", ProxyCheck.label(ProxyCheck.OK, -5, ""))
+
+        // ---- many at once ----
+        val live = java.util.concurrent.atomic.AtomicInteger()
+        val peak = java.util.concurrent.atomic.AtomicInteger()
+        ProxyCheck.probe = { p, _ ->
+            val n = live.incrementAndGet()
+            peak.accumulateAndGet(n) { x, y -> maxOf(x, y) }
+            Thread.sleep(2)
+            live.decrementAndGet()
+            when {
+                p.endsWith("7:1") -> throw IllegalStateException("boom")
+                p.endsWith("3:1") -> "ERR\nrefused"
+                else -> "OK\n40\n$p\n{\"countryCode\":\"sg\"}"
+            }
+        }
+        val many = (0 until 300).map { "socks5://h$it:1" }
+        val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val states = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val ends = java.util.concurrent.atomic.AtomicInteger()
+        var latch = java.util.concurrent.CountDownLatch(1)
+        ProxyCheck.start(many, { p, r ->
+            seen.merge(p, 1) { x, y -> x + y }
+            states[p] = r.state
+            if (p.endsWith("9:1")) throw IllegalStateException("the listener fails")
+        }) { ends.incrementAndGet(); latch.countDown() }
+        assertTrue(latch.await(60, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(many.toSet(), seen.keys.toSet())
+        assertTrue("each exactly once", seen.values.all { it == 1 })
+        assertTrue("at most ${ProxyCheck.WORKERS} at a time, was ${peak.get()}", peak.get() in 2..ProxyCheck.WORKERS)
+        assertEquals(60, states.values.count { it == ProxyCheck.DEAD })
+        assertEquals(240, states.values.count { it == ProxyCheck.OK })
+        Thread.sleep(100)
+        assertEquals("the end is reported once", 1, ends.get())
+        // Nothing to check ends at once.
+        ends.set(0)
+        ProxyCheck.start(emptyList(), { _, _ -> error("nothing to report") }) { ends.incrementAndGet() }
+        assertEquals(1, ends.get())
+        // Stopping reports the end without waiting for the probes under way.
+        ProxyCheck.probe = { _, _ -> Thread.sleep(300); "ERR\nslow" }
+        seen.clear()
+        ends.set(0)
+        latch = java.util.concurrent.CountDownLatch(1)
+        val t0 = System.nanoTime()
+        val run = ProxyCheck.start((0 until 1000).map { "http://s$it:1" }, { p, _ -> seen[p] = 1 }) { ends.incrementAndGet(); latch.countDown() }
+        Thread.sleep(50)
+        run.cancel()
+        run.cancel()
+        assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("stopping took ${(System.nanoTime() - t0) / 1_000_000} ms", System.nanoTime() - t0 < 250_000_000L)
+        Thread.sleep(700)
+        assertEquals(1, ends.get())
+        assertTrue("nothing is reported after stopping: ${seen.size}", seen.isEmpty())
+
+        // ---- backups ----
+        wipe()
+        db = Db.get(ctx)
+        val x = db.insert("X", h1)
+        db.insert("Y", "")
+        val klien = db.addGroup("Klien A", 5)
+        db.setGroup(listOf(x), klien)
+        db.setCheck(h1, ProxyCheck.OK, 200, "ID")
+        val whole = ByteArrayOutputStream().also { Backup.export(ctx, it, "") {} }.toByteArray()
+        val single = ByteArrayOutputStream().also { Backup.exportProfile(ctx, x, it, "pw") }.toByteArray()
+        wipe()
+        db = Db.get(ctx)
+        val local = db.addGroup("klien a", 2)
+        assertEquals(2, import(whole, ""))
+        assertEquals(1, import(single, "pw"))
+        assertEquals("joined to the group of that name here, which keeps its colour", listOf("klien a" to 2), db.groups().map { it.name to it.color })
+        assertEquals(listOf(local, 0L, local), db.ids("").map { db.groupOf(it) })
+        assertEquals("a check made on another phone says nothing about this one", listOf("0", "0", ""), row(db.ids("")[0]).subList(8, 11))
+        // A group is made when this device has none of that name.
+        wipe()
+        db = Db.get(ctx)
+        assertEquals(1, import(single, "pw"))
+        assertEquals(listOf("Klien A" to 5), db.groups().map { it.name to it.color })
+        // A file is not trusted with the group either.
+        for (v in listOf("123", "\"\"", "\"   \"", "null", "[\"a\"]", "{}", "true", "\"" + "z".repeat(5000) + "\"")) {
+            for (colour in listOf("\"zz\"", "1e30", "-9", "null", "99")) {
+                assertEquals(1, import(gz("""{"format":"prisma-backup","profiles":[{"name":"H","group":$v,"groupColor":$colour}]}"""), ""))
+            }
+        }
+        assertEquals(listOf("Klien A", "z".repeat(40)), db.groups().map { it.name })
+        assertTrue(db.groups().all { it.color in 0..7 })
+        // A full restore brings groups back as they were.
+        Backup.stageRestore(ctx, stream(whole), "") {}
+        assertTrue(restartApp())
+        db = Db.get(ctx)
+        assertEquals(listOf("Klien A" to 1), db.groups().map { it.name to it.size })
+        assertEquals(listOf("Klien A", "5"), row(1).subList(6, 8))
+
+        // ---- a database from 0.12 (schema 9) ----
+        val old = android.database.sqlite.SQLiteDatabase.create(null)
+        old.execSQL(
+            "CREATE TABLE profiles(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', " +
+                "home TEXT NOT NULL DEFAULT '', last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
+                "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0, opened INTEGER NOT NULL DEFAULT 0)"
+        )
+        old.execSQL("INSERT INTO profiles(name, proxy, last_used, opened) VALUES('Lama', 'http://h:1', 77, 77)")
+        db.onUpgrade(old, 9, Db.VERSION)
+        old.rawQuery("SELECT name, last_used, opened, grp, px_state, px_ms, px_cc, px_at, (SELECT COUNT(*) FROM groups) FROM profiles", null).use { cur ->
+            assertTrue(cur.moveToFirst())
+            assertEquals(listOf("Lama", "77", "77", "0", "0", "0", "", "0", "0"), (0..8).map { cur.getString(it) })
+        }
+        old.close()
+
+        // ---- on the screen ----
+        wipe()
+        db = Db.get(ctx)
+        val p1 = db.insert("Satu", h1)
+        db.insert("Dua", "")
+        val p3 = db.insert("Tiga", h2)
+        db.setGroup(listOf(p1), db.addGroup("Toko", 2))
+        db.setCheck(h1, ProxyCheck.OK, 320, "ID")
+        db.setCheck(h2, ProxyCheck.DEAD, 0, "")
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        ProxyCheck.probe = { p, _ -> calls.add(p); "OK\n150\n$p\n{\"countryCode\":\"sg\"}" }
+        val screen = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        Monkey.idle()
+        fun list() = Monkey.all(Monkey.content(screen.get()), android.widget.ListView::class.java).single()
+        fun rows() = (0 until list().adapter.count).map { Monkey.texts(list().adapter.getView(it, null, list())) }
+        fun sheet() = Monkey.dialog()!!.window!!.decorView
+        fun tap(root: View, label: String) {
+            val v = Monkey.all(root, android.widget.TextView::class.java).firstOrNull { it.text.toString() == label } ?: error("no '$label' in ${Monkey.texts(root)}")
+            var target: View? = v
+            while (target != null && !target.hasOnClickListeners()) target = target.parent as? View
+            (target ?: error("'$label' is not clickable")).performClick()
+            Monkey.idle()
+        }
+        fun described(root: View, what: String) = Monkey.all(root, View::class.java).first { it.contentDescription?.toString() == what }
+        assertEquals(listOf("Satu", "Toko"), rows()[0].subList(1, 3))
+        assertTrue(rows().toString(), rows()[0].any { it.startsWith("ID · 320 ms · ") })
+        assertTrue(rows().toString(), rows()[1].contains("Tanpa proxy"))
+        assertTrue(rows().toString(), rows()[2].any { it.startsWith("Tidak tersambung · ") })
+        // The three dots open the menu a long press opens.
+        described(list().adapter.getView(1, null, list()), "Pengaturan profil").performClick()
+        Monkey.idle()
+        assertTrue(Monkey.texts(sheet()).toString(), Monkey.texts(sheet()).containsAll(listOf("Dua", "Buka", "Edit", "Cookie", "Pindahkan ke grup", "Tutup semua tab", "Hapus profil")))
+        tap(sheet(), "Pindahkan ke grup")
+        tap(sheet(), "Toko")
+        assertEquals(listOf("Dua", "Toko"), rows()[1].subList(1, 3))
+        // Order.
+        tap(Monkey.content(screen.get()), "Urut: Urutan dibuat")
+        assertTrue(Monkey.texts(sheet()).contains("✓ Urutan dibuat"))
+        tap(sheet(), "Nama")
+        assertEquals(listOf("Dua", "Satu", "Tiga"), rows().map { it[1] })
+        assertTrue(Monkey.texts(Monkey.content(screen.get())).contains("Urut: Nama"))
+        // Group.
+        tap(Monkey.content(screen.get()), "Grup: Semua")
+        tap(sheet(), "Toko (2)")
+        assertEquals(listOf("Dua", "Satu"), rows().map { it[1] })
+        assertTrue(Monkey.texts(Monkey.content(screen.get())).containsAll(listOf("Grup: Toko", "2 dari 3 profil")))
+        tap(Monkey.content(screen.get()), "Grup: Toko")
+        tap(sheet(), "Semua grup")
+        // Narrowing, then a check of what is shown.
+        tap(Monkey.content(screen.get()), "Tampil: Semua")
+        tap(sheet(), "Proxy tidak tersambung")
+        assertEquals(listOf("Tiga"), rows().map { it[1] })
+        assertTrue(Monkey.texts(Monkey.content(screen.get())).contains("1 dari 3 profil"))
+        described(Monkey.content(screen.get()), "Cek proxy").performClick()
+        Monkey.idle()
+        assertTrue(Monkey.texts(sheet()).toString(), Monkey.texts(sheet()).contains("Cek 1 proxy?"))
+        tap(sheet(), "Mulai cek")
+        var waited = 0
+        while (!Monkey.texts(sheet()).contains("Cek proxy selesai") && waited++ < 500) {
+            Thread.sleep(10)
+            Monkey.idle()
+        }
+        assertTrue(Monkey.texts(sheet()).toString(), Monkey.texts(sheet()).contains("1 tersambung · 0 lambat · 0 tidak tersambung"))
+        assertEquals("only the proxy of the profile shown was tried", listOf(h2), calls.toList())
+        assertEquals(listOf("1", "150", "SG"), row(p3).subList(8, 11))
+        tap(sheet(), "Tutup")
+        assertTrue("it is no longer among the unconnected", rows().isEmpty())
+        // The order is remembered the next time the list is opened; the narrowing is not.
+        screen.get().finish()
+        val again = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        Monkey.idle()
+        assertTrue(Monkey.texts(Monkey.content(again.get())).containsAll(listOf("Urut: Nama", "Tampil: Semua", "Grup: Semua", "3 profil")))
+        again.get().finish()
+        ProxyCheck.probe = { _, _ -> "ERR\nuji" }
     }
 }

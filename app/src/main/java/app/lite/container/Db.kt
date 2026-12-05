@@ -182,7 +182,27 @@ object Bulk {
         val profiles = (0 until n).map { i -> "$name ${existing + i + 1}" to if (good.isEmpty()) "" else good[i % good.size] }
         return Plan(profiles, bad, good.size)
     }
+
+    /**
+     * One proxy for each of [n] profiles from the lines typed: handed out in order, starting over
+     * when there are fewer proxies than profiles. Without a single valid line nothing is handed out,
+     * so a slip cannot strip the proxies off many profiles.
+     */
+    fun spread(n: Int, proxyLines: String, normalize: (String) -> String): Spread {
+        val good = ArrayList<String>()
+        val bad = ArrayList<String>()
+        for (raw in proxyLines.lines()) {
+            if (raw.isBlank()) continue
+            val canon = normalize(raw.trim())
+            if (canon.isEmpty() || canon.startsWith("ERR ") || canon.length > Db.MAX_PROXY) bad.add(raw.trim().take(80)) else good.add(canon)
+        }
+        if (good.isEmpty()) return Spread(emptyList(), bad, 0, if (bad.isEmpty()) "Tempel minimal satu proxy." else "Tidak ada baris proxy yang valid.")
+        return Spread((0 until n.coerceAtLeast(0)).map { good[it % good.size] }, bad, good.size)
+    }
 }
+
+/** New proxies for profiles that already exist ("Ganti proxy"). */
+class Spread(val proxies: List<String>, val bad: List<String>, val given: Int, val error: String? = null)
 
 /** Says how long ago something happened, the way the profile list shows it. */
 object Ago {
@@ -233,6 +253,36 @@ object Ago {
     }
 }
 
+/** A named, coloured set of profiles. [size] is how many profiles are in it. */
+class Group(val id: Long, val name: String, /** Index into the palette's avatar colours. */ val color: Int, val size: Int = 0)
+
+/** Which profiles the list shows, and in which order. */
+data class Show(val sort: Sort = Sort.Created, val only: Only = Only.All, /** [ALL], 0 for profiles in no group, or the id of one group. */ val group: Long = ALL) {
+    enum class Sort(val label: String, internal val sql: String) {
+        Created("Urutan dibuat", "p._id"),
+        Opened("Terakhir dibuka", "p.opened DESC, p._id"),
+        /** By name, with a number at the end counted as a number: "Akun 2" comes before "Akun 10". */
+        Name("Nama", "RTRIM(p.name, '0123456789') COLLATE NOCASE, CAST(SUBSTR(p.name, LENGTH(RTRIM(p.name, '0123456789')) + 1) AS INTEGER), p.name, p._id"),
+        Tabs("Tab terbanyak", "(SELECT COUNT(*) FROM tabs WHERE tabs.pid = p._id) DESC, p._id"),
+        /** Checked and connected first, fastest on top; then slow, unchecked, and not connected. */
+        Speed("Proxy tercepat", "CASE p.px_state WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 0 THEN 2 ELSE 3 END, CASE WHEN p.px_state IN (1, 2) THEN p.px_ms ELSE 0 END, p._id"),
+    }
+
+    enum class Only(val label: String, internal val sql: String?) {
+        All("Semua profil", null),
+        Never("Belum pernah dibuka", "p.last_used <= 0"),
+        Tabs("Punya tab", "EXISTS(SELECT 1 FROM tabs WHERE tabs.pid = p._id)"),
+        ProxyOff("Proxy dimatikan", "p.proxy <> '' AND p.proxy_on = 0"),
+        NoProxy("Tanpa proxy", "p.proxy = ''"),
+        Dead("Proxy tidak tersambung", "p.proxy <> '' AND p.px_state = 3"),
+        Slow("Proxy lambat", "p.proxy <> '' AND p.px_state = 2"),
+    }
+
+    companion object {
+        const val ALL = -1L
+    }
+}
+
 class SavedTab(val url: String, val title: String, /** Shown as a desktop site. */ val desktop: Boolean = false)
 
 class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) {
@@ -247,6 +297,10 @@ class Bookmark(val id: Long, val pid: Long, val title: String, val url: String) 
  * - `profiles`: one row per profile. `last_used` is the clock time it was last opened, for
  *   showing; `opened` puts the profiles in the order they were opened and never goes
  *   backwards, whatever the clock does.
+ *   `grp` is the group it is in (0 for none). `px_state`, `px_ms`, `px_cc` and `px_at` are
+ *   what the last proxy check found for the proxy the row holds now; they are cleared
+ *   whenever the proxy changes.
+ * - `groups`: the groups profiles can be put in.
  * - `hosts`: hosts a profile has talked to (used to enumerate its cookies).
  * - `jar`: the profile's cookies as Cookie-Editor JSON. `pending = 1` means the
  *   cookies were imported and still have to be written into the WebView
@@ -268,7 +322,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         private val seeds = java.security.SecureRandom()
 
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 9
+        const val VERSION = 10
+        const val MAX_GROUPS = 200
+        private const val GROUPS = "CREATE TABLE IF NOT EXISTS groups(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0)"
+        /** The columns that say a proxy has not been checked. */
+        private const val UNCHECKED = "px_state = 0, px_ms = 0, px_cc = '', px_at = 0"
+        private val CHECK_COLUMNS = listOf("grp INTEGER NOT NULL DEFAULT 0", "px_state INTEGER NOT NULL DEFAULT 0", "px_ms INTEGER NOT NULL DEFAULT 0", "px_cc TEXT NOT NULL DEFAULT ''", "px_at INTEGER NOT NULL DEFAULT 0")
         /** The last moment of the year 9999. Times are kept below it so that adding to them cannot overflow. */
         const val MAX_TIME = 253_402_300_799_999L
         private const val JAR_CHUNK = 200_000
@@ -296,8 +355,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
                 "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
                 "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
                 "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0, " +
-                "opened INTEGER NOT NULL DEFAULT 0)"
+                "opened INTEGER NOT NULL DEFAULT 0, " + CHECK_COLUMNS.joinToString(", ") + ")"
         )
+        db.execSQL(GROUPS)
         db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
         db.execSQL("CREATE TABLE jar(pid INTEGER PRIMARY KEY, json TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE trash(name TEXT PRIMARY KEY)")
@@ -331,21 +391,159 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             // Until now the clock time was all there was to order profiles by.
             db.execSQL("UPDATE profiles SET opened = MAX(0, MIN(last_used, $MAX_TIME))")
         }
+        if (oldVersion < 10) {
+            for (column in CHECK_COLUMNS) db.execSQL("ALTER TABLE profiles ADD COLUMN $column")
+            db.execSQL(GROUPS)
+        }
     }
 
-    /** The WHERE clause and its arguments for a search of name and proxy; none for a blank search. */
-    private fun matching(filter: String): Pair<String, Array<String>?> {
-        if (filter.isBlank()) return "" to null
-        val like = "%" + filter.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        return " WHERE name LIKE ? ESCAPE '\\' OR proxy LIKE ? ESCAPE '\\'" to arrayOf(like, like)
+    /** The WHERE and ORDER BY of the list (profiles are `p`) and their arguments: a search of name and proxy, narrowed and ordered by [show]. */
+    private fun shown(filter: String, show: Show): Pair<String, Array<String>?> {
+        val parts = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (filter.isNotBlank()) {
+            val like = "%" + filter.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            parts.add("(p.name LIKE ? ESCAPE '\\' OR p.proxy LIKE ? ESCAPE '\\')")
+            args.add(like)
+            args.add(like)
+        }
+        show.only.sql?.let { parts.add("($it)") }
+        if (show.group != Show.ALL) {
+            parts.add("p.grp = ?")
+            args.add(show.group.toString())
+        }
+        val where = if (parts.isEmpty()) "" else " WHERE " + parts.joinToString(" AND ")
+        return "$where ORDER BY ${show.sort.sql}" to args.takeIf { it.isNotEmpty() }?.toTypedArray()
     }
 
-    /** Cursor for the list: _id, name, proxy, proxy_on, last_used, number of saved tabs. The window loads rows lazily. */
-    fun query(filter: String): Cursor {
-        val (where, args) = matching(filter)
+    /**
+     * Cursor for the list: _id, name, proxy, proxy_on, last_used, number of saved tabs, group name
+     * ("" for none), group colour, and the proxy check's state, milliseconds and country.
+     * The window loads rows lazily.
+     */
+    fun query(filter: String, show: Show = Show()): Cursor {
+        val (rest, args) = shown(filter, show)
         return readableDatabase.rawQuery(
-            "SELECT _id, name, proxy, proxy_on, last_used, (SELECT COUNT(*) FROM tabs WHERE tabs.pid = profiles._id) FROM profiles$where ORDER BY _id", args
+            "SELECT p._id, p.name, p.proxy, p.proxy_on, p.last_used, (SELECT COUNT(*) FROM tabs WHERE tabs.pid = p._id), " +
+                "IFNULL(g.name, ''), IFNULL(g.color, 0), p.px_state, p.px_ms, p.px_cc FROM profiles p LEFT JOIN groups g ON g._id = p.grp$rest", args
         )
+    }
+
+    // ---- groups ----
+
+    private fun colour(c: Int) = ((c % 8) + 8) % 8
+    private fun groupName(name: String) = name.trim().take(40)
+
+    /** Every group with the number of profiles in it, by name. */
+    fun groups(): List<Group> = readableDatabase.rawQuery(
+        "SELECT g._id, g.name, g.color, (SELECT COUNT(*) FROM profiles WHERE grp = g._id) FROM groups g ORDER BY g.name COLLATE NOCASE, g._id", null
+    ).use { c -> ArrayList<Group>(c.count).apply { while (c.moveToNext()) add(Group(c.getLong(0), c.getString(1), c.getInt(2), c.getInt(3))) } }
+
+    fun group(id: Long): Group? = if (id <= 0) null else readableDatabase.rawQuery("SELECT _id, name, color FROM groups WHERE _id = ?", arrayOf(id.toString())).use {
+        if (it.moveToFirst()) Group(it.getLong(0), it.getString(1), it.getInt(2)) else null
+    }
+
+    /** The id of the group with this name, whatever its capitals; 0 when there is none. */
+    fun groupNamed(name: String): Long =
+        readableDatabase.rawQuery("SELECT _id FROM groups WHERE name = ? COLLATE NOCASE ORDER BY _id LIMIT 1", arrayOf(groupName(name))).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+    /**
+     * Makes a group, or finds the one already called that. Returns 0 when the name is empty
+     * or there are already [MAX_GROUPS] of them.
+     */
+    fun addGroup(name: String, color: Int): Long {
+        val n = groupName(name)
+        if (n.isEmpty()) return 0
+        groupNamed(n).let { if (it != 0L) return it }
+        if (readableDatabase.compileStatement("SELECT COUNT(*) FROM groups").simpleQueryForLong() >= MAX_GROUPS) return 0
+        return writableDatabase.insertOrThrow("groups", null, ContentValues().apply { put("name", n); put("color", colour(color)) })
+    }
+
+    fun updateGroup(id: Long, name: String, color: Int) {
+        val n = groupName(name)
+        if (n.isEmpty()) return
+        writableDatabase.execSQL("UPDATE groups SET name = ?, color = ? WHERE _id = ?", arrayOf<Any>(n, colour(color), id))
+    }
+
+    /** Removes a group. Its profiles stay and are in no group afterwards. */
+    fun deleteGroup(id: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("UPDATE profiles SET grp = 0 WHERE grp = ?", arrayOf<Any>(id))
+            db.execSQL("DELETE FROM groups WHERE _id = ?", arrayOf<Any>(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** The group a profile is in, 0 for none. */
+    fun groupOf(id: Long): Long =
+        readableDatabase.rawQuery("SELECT grp FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+
+    /** Runs [sql], which ends in "IN (", once for every piece of [ids] small enough for one statement. */
+    private fun inPieces(ids: Collection<Long>, sql: String, first: List<Any> = emptyList()) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (part in ids.chunked(500)) db.execSQL(sql + part.joinToString(",") { "?" } + ")", (first + part).toTypedArray())
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Puts profiles in a group; 0 takes them out of theirs. A group that does not exist counts as none. */
+    fun setGroup(ids: Collection<Long>, group: Long) =
+        inPieces(ids, "UPDATE profiles SET grp = ? WHERE _id IN (", listOf(if (group(group) == null) 0L else group))
+
+    /** Forgets the tabs of these profiles; each starts from its start page the next time. */
+    fun clearTabs(ids: Collection<Long>) = inPieces(ids, "DELETE FROM tabs WHERE pid IN (")
+
+    // ---- proxies of many profiles ----
+
+    /** The different proxies these profiles have, in the order given, without the profiles that have none. */
+    fun proxiesOf(ids: Collection<Long>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (part in ids.chunked(500)) {
+            val found = HashMap<Long, String>()
+            readableDatabase.rawQuery("SELECT _id, proxy FROM profiles WHERE proxy <> '' AND _id IN (" + part.joinToString(",") { "?" } + ")", part.map { it.toString() }.toTypedArray()).use { c ->
+                while (c.moveToNext()) found[c.getLong(0)] = c.getString(1)
+            }
+            for (id in part) found[id]?.let { out.add(it) }
+        }
+        return ArrayList(out)
+    }
+
+    /** Notes what a check found, on every profile that has this proxy now. */
+    fun setCheck(proxy: String, state: Int, ms: Int, country: String, at: Long = System.currentTimeMillis()) {
+        if (proxy.isEmpty()) return
+        writableDatabase.execSQL(
+            "UPDATE profiles SET px_state = ?, px_ms = ?, px_cc = ?, px_at = ? WHERE proxy = ?",
+            arrayOf<Any>(state.coerceIn(0, 3), ms.coerceAtLeast(0), ProxyCheck.country(country), at.coerceIn(0, MAX_TIME), proxy)
+        )
+    }
+
+    /**
+     * Gives profiles new proxies, all or none. A profile whose proxy really changes loses the
+     * time zone and the check result that belonged to the old one.
+     */
+    fun setProxies(pairs: List<Pair<Long, String>>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val st = db.compileStatement("UPDATE profiles SET proxy = ?1, tz = '', $UNCHECKED WHERE _id = ?2 AND proxy <> ?1")
+            for ((id, proxy) in pairs) {
+                st.bindString(1, proxy.take(MAX_PROXY))
+                st.bindLong(2, id)
+                st.executeUpdateDelete()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /** The profile that was opened most recently, or 0 when none has been opened. */
@@ -362,10 +560,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         writableDatabase.execSQL("UPDATE profiles SET last_used = ?, opened = ? WHERE _id = ?", arrayOf<Any>(t, t, id))
     }
 
-    /** Ids of the profiles a search shows, in list order. */
-    fun ids(filter: String): List<Long> {
-        val (where, args) = matching(filter)
-        return readableDatabase.rawQuery("SELECT _id FROM profiles$where ORDER BY _id", args).use { c ->
+    /** Ids of the profiles the list shows, in list order. */
+    fun ids(filter: String, show: Show = Show()): List<Long> {
+        val (rest, args) = shown(filter, show)
+        return readableDatabase.rawQuery("SELECT p._id FROM profiles p$rest", args).use { c ->
             ArrayList<Long>(c.count).apply { while (c.moveToNext()) add(c.getLong(0)) }
         }
     }
@@ -441,6 +639,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
     }
 
     fun update(id: Long, name: String, proxy: String, ua: String, home: String) {
+        // What a check found belongs to the proxy it tried.
+        writableDatabase.execSQL("UPDATE profiles SET $UNCHECKED WHERE _id = ? AND proxy <> ?", arrayOf<Any>(id, proxy.take(MAX_PROXY)))
         writableDatabase.update("profiles", values(name, proxy, ua, home), "_id = ?", arrayOf(id.toString()))
     }
 

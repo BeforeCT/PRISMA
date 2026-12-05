@@ -55,6 +55,11 @@ Tiga hal yang dijaga sejak awal:
 - **Buat massal:** isi jumlah profil, daftar proxy (boleh kosong), dan halaman awal. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran.
 - **Hapus banyak sekaligus:** tombol centang di kanan atas, atau tahan satu profil lalu **Pilih banyak**. **Pilih semua** mengikuti hasil pencarian.
 - **Jumlah tab dan terakhir dibuka:** di bawah tiap profil tertulis berapa tab yang ditinggalkan terbuka dan kapan profil itu terakhir dibuka, misalnya `2 tab · Dibuka 5 menit lalu`. Profil yang belum pernah dibuka menampilkan `0 tab · Belum pernah dibuka`. Profil yang paling akhir dibuka ditandai `Terakhir dibuka` dengan warna berbeda.
+- **Titik tiga di kanan tiap profil** membuka menu profil (edit, cookie, grup, cek proxy, ekspor, hapus). Tekan lama tetap berfungsi.
+- **Urut dan saring:** tiga tombol di bawah kolom cari. **Urut** menurut urutan dibuat, terakhir dibuka, nama, tab terbanyak, atau proxy tercepat. **Tampil** hanya yang belum pernah dibuka, punya tab, proxy dimatikan, tanpa proxy, proxy tidak tersambung, atau proxy lambat. Urutan diingat; saringan kembali ke "Semua" tiap aplikasi dibuka.
+- **Grup berwarna:** label di samping nama profil, dengan saringan per grup. Grup ikut cadangan dan berkas satu-profil.
+- **Cek proxy massal:** tombol **Cek proxy** mengecek proxy semua profil yang sedang tampil, delapan sekaligus. Hasilnya tertulis di depan proxy tiap profil: `ID · 320 ms`, `Lambat · US · 4,2 dtk` (3 detik atau lebih), atau `Tidak tersambung` dengan titik merah. Hasil dihapus begitu proxy profil itu diganti.
+- **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, ganti proxy (daftar baru dibagikan berurutan), pindahkan ke grup, atau tutup semua tab.
 - **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
 
 ### Proxy

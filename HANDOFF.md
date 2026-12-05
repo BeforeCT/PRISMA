@@ -4,7 +4,7 @@ Dokumen ini untuk agen atau pengembang yang melanjutkan proyek. Baca ini dulu, l
 
 ## Apa ini
 
-Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.12.0 (`versionCode 20`), APK arm64 sekitar 1,67 MB.
+Prisma adalah browser multi-profil untuk Android, pengganti ContainerBrowser yang berat dan penuh SDK iklan. Kode sumbernya ada di https://github.com/BeforeCT/PRISMA. Tiap profil punya cookie, storage, proxy, bookmark, dan mode desktop sendiri. Versi sekarang 0.13.0 (`versionCode 21`), APK arm64 sekitar 1,67 MB.
 
 Permintaan pemilik proyek sejauh ini, semuanya sudah dikerjakan:
 
@@ -108,6 +108,19 @@ sh test.sh
 ```
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
+
+## Perubahan 0.13.0
+
+Enam permintaan pemilik sekaligus. Skema basis data 10: tabel `groups` dan kolom `profiles.grp`, `px_state`, `px_ms`, `px_cc`, `px_at`.
+
+- **Titik tiga** (`Row.more`) menggantikan panah di kanan tiap baris dan memanggil `rowMenu`, sama dengan tekan lama.
+- **Urut dan saring** (`Show` di `Db.kt`): `Show.Sort`, `Show.Only`, dan grup dirangkai menjadi WHERE/ORDER BY oleh `Db.shown`, dipakai `Db.query` dan `Db.ids` sehingga "Pilih semua" selalu sama dengan yang tampil. Urut nama menghitung angka di akhir nama sebagai angka ("Akun 2" sebelum "Akun 10"). Hanya urutan yang disimpan (SharedPreferences `list`); saringan dan grup sengaja kembali ke semua supaya profil tidak tampak "hilang".
+- **Grup:** `Db.addGroup` mengembalikan grup yang namanya sudah ada (tanpa membedakan huruf besar), paling banyak `MAX_GROUPS` (200), nama dipotong 40 huruf, warna adalah indeks ke `Palette.avatars`. Menghapus grup tidak menghapus profil. Di cadangan grup dibawa sebagai nama (`group`, `groupColor`) dan saat impor digabung ke grup bernama sama.
+- **Cek proxy massal** (`ProxyCheck.kt`): tiap proxy yang berbeda dicek sekali lewat `Core.check` (permintaan ip-api.com yang sama dengan "Tes proxy"), `WORKERS` = 8 sekaligus, batas 12 detik, lambat mulai 3000 ms. Hasil ditulis `Db.setCheck` ke semua profil yang memegang proxy itu. `Db.update` dan `Db.setProxies` menghapus hasil begitu proxy berubah. "Berhenti" melaporkan selesai seketika; cek yang sedang berjalan dibiarkan habis waktunya tanpa dicatat. Hasil cek tidak ikut cadangan (dicek dari ponsel lain tidak berlaku di sini). `ProxyCheck.probe` bisa diganti; uji memakainya supaya tidak menyentuh jaringan.
+- Kata **"Tidak tersambung"** dipakai untuk hasil cek, karena **"Proxy mati"** sudah berarti sakelar proxy dimatikan pengguna.
+- **Ganti proxy massal** (`Bulk.spread`, `Db.setProxies`): proxy dibagikan berurutan mengikuti urutan daftar, bergiliran bila kurang. Daftar tanpa satu pun baris valid ditolak, jadi salah tempel tidak bisa mencabut proxy banyak profil. Sakelar proxy tiap profil dibiarkan; zona waktu proxy lama dikosongkan agar dibaca ulang.
+- **Tutup semua tab** (`Db.clearTabs`) untuk profil terpilih atau satu profil lewat menu.
+- Belum diuji di ponsel: tampilan baris (label grup, titik tiga, tiga tombol saring) di layar sempit, dan cek massal dengan proxy sungguhan (di host jawabannya dibuat-buat).
 
 ## Perubahan 0.12.0
 
