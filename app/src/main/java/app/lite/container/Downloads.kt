@@ -149,16 +149,17 @@ object Downloads {
     ): Download {
         val d = add(pid, fileName(url, disposition, mime))
         val app = ctx.applicationContext
-        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies) }, "download-${d.id}").start()
+        val host = Native.host
+        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies, host) }, "download-${d.id}").start()
         return d
     }
 
     /** The blocking part of [start]. Never falls back to a direct connection when [proxyPort] is set. */
     internal fun fetch(
         ctx: Context, d: Download, startUrl: String, proxyPort: Int, userAgent: String?, referer: String?,
-        disposition: String?, mime: String?, cookies: CookieEngine?,
+        disposition: String?, mime: String?, cookies: CookieEngine?, proxyHost: String = "127.0.0.1",
     ) {
-        val proxy = if (proxyPort > 0) Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)) else Proxy.NO_PROXY
+        val proxy = if (proxyPort > 0) Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort)) else Proxy.NO_PROXY
         var url = startUrl
         var conn: HttpURLConnection? = null
         try {
@@ -258,6 +259,12 @@ object Downloads {
         "var k=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){note(this);return k.apply(this,arguments)};" +
         "document.addEventListener('click',function(e){var t=e.target;note(t&&t.closest?t.closest('a'):null)},true)})()"
 
+    /** Script that answers with the file name the page gave blob [url] through `<a download>`, or "". */
+    fun blobNameScript(url: String) = "(function(u){var n=window.__prismaName;return n&&n.u===u?String(n.n||''):''})(${JSONObject.quote(url)})"
+
+    /** The most a page may send for one blob download whose size it did not state. */
+    const val MAX_BLOB = 2L * 1024 * 1024 * 1024
+
     /** Registers a download the page will feed through [Bridge]; returns its secret token. */
     fun expect(pid: Long, suggested: String): Pair<String, Download> {
         val d = add(pid, suggested)
@@ -292,9 +299,10 @@ object Downloads {
             val d = pending[token] ?: return
             if (d.target != null) return
             try {
-                val given = clean(name)
-                if (given.isNotBlank()) d.name = given else if (!d.name.contains('.')) d.name = fileName("", null, type)
-                d.total = size.toLongOrNull() ?: -1
+                // The name was settled when the user was asked. One the page sends now is not used:
+                // it could differ from the one shown.
+                if (!d.name.contains('.')) d.name = fileName("", null, type)
+                d.total = size.toLongOrNull()?.takeIf { it >= 0 } ?: -1
                 d.target = targets(app, d.name)
                 changed()
             } catch (e: Exception) {
@@ -309,6 +317,8 @@ object Downloads {
             val t = d.target ?: return
             try {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
+                // A page that keeps sending past the size it stated would fill the storage.
+                if (d.done + bytes.size > (if (d.total >= 0) d.total else MAX_BLOB)) throw IOException("halaman mengirim lebih banyak dari ukuran berkasnya")
                 t.out.write(bytes)
                 d.done += bytes.size
                 changed()

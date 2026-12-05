@@ -1,7 +1,6 @@
 package app.lite.container
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
@@ -241,7 +240,7 @@ class CookiesActivity : Activity() {
             return false
         }
         return try {
-            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(secretClip(label, text))
             true
         } catch (_: RuntimeException) {
             notice("Tidak bisa menyalin", "Papan klip menolak teks ini. Pakai Simpan untuk menulisnya ke file.")

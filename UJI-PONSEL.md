@@ -13,7 +13,7 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 3. Matikan proxy lewat menu, muat ulang. IP berubah ke IP asli. Nyalakan lagi.
 4. Dengan proxy menyala, buka `https://browserleaks.com/webrtc`. Halaman harus menyatakan WebRTC tidak tersedia dan tidak menampilkan IP asli perangkat. Kalau IP asli muncul, laporkan beserta versi WebView.
 5. Tahan sebuah tautan, pilih **Buka di tab baru**. Tab baru memuat halaman itu.
-6. Edit profil ber-proxy, nyalakan **Zona waktu ikut proxy**, simpan, buka profilnya, kunjungi `https://browserleaks.com/javascript` atau `https://whoer.net`. Zona waktu yang tampil harus zona negara proxy, dan jam lokal di halaman harus jam di sana. Catat berapa detik profil itu terbuka pertama kali.
+6. Edit profil ber-proxy, nyalakan **Zona waktu ikut IP**, simpan, buka profilnya, kunjungi `https://browserleaks.com/javascript` atau `https://whoer.net`. Zona waktu yang tampil harus zona negara proxy, dan jam lokal di halaman harus jam di sana. Catat berapa detik profil itu terbuka pertama kali.
 7. Di profil yang sama buka beberapa situs yang biasa dipakai (login, kalender, obrolan). Catat kalau ada halaman yang rusak atau jamnya aneh; matikan sakelarnya dan bandingkan.
 8. Masih di `https://browserleaks.com/javascript`, ketuk tombol **iframe.contentWindow** di bagian atas. System Time harus tetap zona proxy. Di 0.9.0 langkah ini menampilkan `GMT+0700`.
 9. Buat dua profil dengan **Sidik jari acak** menyala dan satu profil dengan sakelar mati. Di ketiganya buka `https://browserleaks.com/canvas` dan catat nilai "Signature" (hash). Yang diharapkan: ketiga nilai berbeda; menutup lalu membuka lagi profil yang sama memberi nilai yang sama. Ulangi di `https://browserleaks.com/webgl` (bagian hash gambar) dan `https://audiofingerprint.openwpm.com`.
@@ -38,7 +38,7 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 10. **Jumlah tab dan terakhir dibuka.** Buat profil baru: di bawahnya harus tertulis `0 tab · Belum pernah dibuka`. Buka profil itu, buka dua tab (misalnya Google dan Facebook), lalu keluar. Yang diharapkan: `2 tab · Terakhir dibuka baru saja` berwarna biru. Buka profil lain sebentar lalu keluar: penanda `Terakhir dibuka` pindah ke profil itu, dan profil pertama menjadi `2 tab · Dibuka … menit lalu`. Tutup satu tab di profil pertama lalu keluar: angkanya menjadi 1.
 
 11. **Titik tiga.** Ketuk titik tiga di kanan sebuah profil: menu profil harus terbuka tanpa tekan lama, dan mengetuk bagian lain baris tetap membuka profil.
-12. **Urut dan saring.** Ketuk "Urut" → "Terakhir dibuka": profil yang baru dibuka harus di paling atas. Ketuk "Tampil" → "Belum pernah dibuka": hanya profil yang belum pernah dibuka yang tersisa. Tutup dan buka lagi aplikasinya: urutan tetap, saringan kembali ke "Semua".
+12. **Urut dan saring.** Di samping kolom cari ada dua ikon. Ketuk ikon urut → "Terakhir dibuka": profil yang baru dibuka harus di paling atas. Ketuk ikon saring → "Belum pernah dibuka": hanya profil itu yang tersisa, dan label "Belum pernah dibuka ×" muncul di bawah kolom cari; ketuk labelnya untuk melepas saringan. Periksa bahwa menu tidak terpotong di tepi layar dan tertutup saat diketuk di luarnya. Tutup dan buka lagi aplikasinya: urutan tetap, saringan kembali ke "Semua".
 13. **Grup.** Titik tiga → "Pindahkan ke grup" → "Grup baru…", beri nama dan warna. Label grup harus muncul di samping nama. Ketuk "Grup" lalu pilih grup itu: hanya anggotanya yang tampil. Periksa apakah label, sakelar, dan titik tiga muat di layar tanpa saling menimpa.
 14. **Cek proxy massal.** Ketuk "Cek proxy" → "Mulai cek". Hitungan harus berjalan, dan setelah selesai tiap profil menampilkan negara dan waktu (misalnya `ID · 320 ms`) atau `Tidak tersambung` dengan titik merah. Bandingkan dua atau tiga hasil dengan "Tes proxy" di Edit. Coba juga "Berhenti" di tengah jalan.
 15. **Ganti proxy dan tutup tab massal.** Centang (kanan atas) → pilih beberapa profil → "Aksi" → "Ganti proxy", tempel daftar baru. Proxy tiap profil harus berganti sesuai urutan dan login tidak hilang. Lalu "Aksi" → "Tutup semua tab": jumlah tab profil terpilih menjadi 0.
@@ -87,6 +87,18 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 6. Mode hemat baterai menyala, biarkan profil di latar 10 menit, kembali.
 7. Dengan "Jangan simpan aktivitas" menyala: **Ekspor** dengan sandi, pilih lokasi, lalu impor berkasnya. Berkas harus meminta sandi (artinya terenkripsi).
 8. Di layar cookie semua situs pada profil yang sudah lama dipakai, ketuk **Salin**. Hasilnya tersalin atau muncul pesan "Terlalu besar untuk disalin"; aplikasi tidak boleh tertutup.
+
+## 8. Yang baru di 0.14.0
+
+1. **Masih bisa browsing lewat proxy.** Ini yang terpenting: penerus proxy pindah ke alamat acak dan aturan proxy WebView berubah. Buka profil ber-proxy, kunjungi `https://api.ipify.org` dan satu situs `http://` biasa. IP harus IP proxy. Unduh satu berkas lewat profil itu.
+2. **Tutup profil tidak membocorkan IP.** Buka profil ber-proxy di situs yang ramai (media sosial), ketuk Tutup, lalu langsung buka profil tanpa proxy. Tidak boleh ada pesan galat, dan profil kedua harus terbuka normal. Lalu buka lagi profil ber-proxy dalam 1 detik setelah menutup profil lain: IP tetap IP proxy.
+3. **VPN.** Nyalakan VPN. Buat profil tanpa proxy, nyalakan **Zona waktu ikut IP**, buka, kunjungi `https://browserleaks.com/javascript`. Zona waktu harus zona negara server VPN. Catat berapa detik sampai halaman pertama muncul. Ganti server VPN ke negara lain, tutup dan buka lagi profilnya: zona ikut berganti.
+4. **Penyimpanan.** Titik tiga kanan atas → Penyimpanan. Catat angka "Cache halaman" dan "Total". Pilih batas 100 MB, tutup aplikasi dari daftar aplikasi terbaru, buka lagi, lihat angkanya turun. Buka satu profil yang sudah login: harus masih login.
+5. **Bersihkan cache sekarang.** Ketuk, setujui. Aplikasi membuka ulang, cache mendekati 0, semua login masih ada.
+6. **Impor berkas titipan.** Kalau punya berkas profil dari orang lain yang proxy-nya tertulis `direct` atau `none`: setelah diimpor profilnya harus tampil "Tanpa proxy", bukan berperisai hijau.
+7. **Unduhan blob.** Di situs yang mengekspor berkas lewat tautan `blob:`, nama di lembar "Unduh berkas?" harus sama dengan nama berkas yang tersimpan.
+8. **Cadangan lama.** Impor satu cadangan bersandi buatan versi sebelum 0.14.0. Harus tetap terbaca.
+9. **Salin cookie** di Android 13 ke atas: pratinjau papan klip tidak menampilkan isi cookie.
 
 ## Yang perlu dilaporkan
 

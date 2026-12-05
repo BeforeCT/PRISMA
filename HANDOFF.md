@@ -109,6 +109,33 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Perubahan 0.14.0
+
+Tiga hal: daftar profil dirapikan, pemakaian penyimpanan dibatasi, dan temuan audit keamanan atas 0.13.0 (`sources/prisma-security-audit-0.13.md` di workspace, S-01 sampai S-25) diperbaiki. Skema basis data tetap 10.
+
+**Tampilan.** Baris chip urut/tampil/grup di bawah kolom cari diganti dua tombol ikon di samping kolom cari (`Glyph.Sort`, `Glyph.Filter`) yang membuka `Dropdown` (PopupWindow, di `Ui.kt`). Saringan aktif tampil sebagai label yang bisa dilepas; baris label itu tidak ada selama tidak ada saringan. "Lainnya" di kepala layar membuka menu berisi Penyimpanan, Cadangan otomatis, dan Kelola grup. Urutan baru `Show.Sort.Newest`. `onPause` menutup dropdown yang terbuka.
+
+**Penyimpanan** (`Storage.kt`). Yang besar adalah cache halaman WebView per profil. `Storage.atStart` (dipanggil di `App.onCreate`, sebelum WebView dimuat) menghapus cache profil yang paling lama tidak disentuh sampai jumlahnya di bawah batas (bawaan 300 MB). Pembersihan manual hanya menaruh tanda lalu membuka ulang aplikasi, karena cache tidak boleh dihapus selagi WebView hidup. `Storage.settle()` dipanggil sebelum WebView pertama dibuat supaya pembersihan selesai dulu. Tata letak direktori WebView di ponsel belum pernah dilihat, jadi kodenya tidak bergantung pada nama direktori profil: ia mencari direktori cache di mana pun letaknya. Berkas basis data tidak perlu dipadatkan: SQLite Android mengembalikan ruang sendiri setelah baris dihapus (uji `storageIsMeasuredAndKeptUnderACeiling` menjaganya).
+
+**Zona waktu ikut IP.** Sakelar "Zona waktu ikut proxy" berganti nama dan kini berlaku di profil tanpa proxy: `BrowserActivity.findZone` menanyakan lokasi lewat sambungan langsung (jadi lewat VPN kalau ada) setiap profil dibuka dan tidak menyimpannya, karena server VPN bisa berganti.
+
+**Perbaikan audit.**
+
+- S-01, S-09, S-25, S-16 (inti Rust): `start_on` memasang penerus di alamat loopback acak yang dipilih `Native.host` sekali per proses; kepala permintaan dibatasi 30 detik; paling banyak 512 klien per penerus; kepala dengan CR atau LF tunggal ditolak; teks galat tidak menyebut Prisma. Autentikasi dengan token (saran audit) tidak dipakai karena perilaku WebView terhadap jawaban 407 dari proxy belum pernah dilihat di ponsel.
+- S-02, S-20: `Native.start` menolak teks yang berarti "tanpa proxy" (`direct`, `none`), sehingga profil tidak pernah mendapat penerus tanpa proxy di belakangnya. `Backup.importedProxy` menormalkan proxy dari berkas impor. `Bulk.plan` menganggap baris seperti itu tidak valid. `maskProxy` juga menutup sandi pada bentuk `user:pass@host:port` dan `host:port:user:pass`.
+- S-03: `teardown` menghentikan penerus seketika tetapi baru mencabut rute proxy WebView 1,5 detik kemudian, dan hanya kalau belum ada profil lain yang mengambil alih. Permintaan yang masih berjalan saat profil ditutup gagal di penerus yang sudah mati, tidak keluar langsung. Belum dibuktikan di ponsel.
+- S-18: `removeImplicitRules()`, jadi alamat loopback dan jaringan lokal ikut lewat proxy.
+- S-05 (`guard.js`): skrip hanya dijalankan di dalam bingkai kalau fungsi bawaan bingkai itu masih asli (`pristine`); kalau tidak, bingkai dipasangi dari jendela induk. `Range.insertNode`, `Range.surroundContents`, dan bingkai di dalam shadow tree kini tercakup. Shadow tree yang ditulis di markup halaman (`<template shadowrootmode>`) belum.
+- S-06, S-07, S-08: `stageRestore` menolak basis data yang gagal `quick_check`, punya trigger atau view, atau tidak punya tabel profil; direktori service worker tidak diambil; jumlah byte dibatasi ruang kosong perangkat dikurangi 200 MB; daftar profil dibatasi 1 GB teks dan 20.000 profil; berkas format 0.1 dibatasi 64 MB. `CookieStore.applyPending` menahan JSON rusak. `deleteStored` tidak berhenti karena satu nama yang gagal.
+- S-10: nama berkas unduhan `blob:` ditanyakan ke halaman sebelum lembar konfirmasi tampil, dan nama yang dikirim halaman sesudahnya diabaikan. Halaman yang mengirim lebih dari ukuran yang dinyatakannya diputus.
+- S-11, S-13: salinan cookie dan laporan crash ditandai sensitif; `data_extraction_rules.xml` mengecualikan semua data dari cadangan awan dan pindah perangkat.
+- S-14: cadangan bersandi ditulis sebagai `LCB3` (PBKDF2 600.000 putaran). `LCB2` dan `LCB1` tetap bisa dibaca. Versi 0.13 ke bawah tidak bisa membaca `LCB3`.
+- S-15: profil terhapus yang masih dimuat WebView dikosongkan (cookie dan data situs) saat itu juga, dan antrean hapus dicoba lagi di `onResume`.
+- S-17: paling banyak 5.000 host baru per sesi dan 20.000 host tersimpan per profil.
+- S-21: sandi ekspor dikosongkan setelah dipakai.
+
+**Tidak dikerjakan, dengan alasan.** S-04 (media lewat MediaPlayer): mengubah properti proxy seluruh proses berisiko dan dugaannya belum terbukti. S-12 (FLAG_SECURE): akan mematikan tangkapan layar yang dipakai pemilik untuk melapor. S-16 selebihnya (menyembunyikan `PrismaDl`): perlu jalur pesan baru yang tidak bisa diuji di host. S-19, S-22, S-23, S-24: catatan, bukan celah.
+
 ## Perubahan 0.13.0
 
 Enam permintaan pemilik sekaligus. Skema basis data 10: tabel `groups` dan kolom `profiles.grp`, `px_state`, `px_ms`, `px_cc`, `px_at`.
@@ -175,7 +202,7 @@ Satu skrip halaman, `app/src/main/assets/guard.js`, menggantikan `Web.RTC_GUARD_
 
 ## Perubahan 0.9.0
 
-Fitur: zona waktu ikut proxy, per profil, mati secara bawaan.
+Fitur: zona waktu ikut proxy (sejak 0.14.0 bernama "Zona waktu ikut IP"), per profil, mati secara bawaan.
 
 - Skema basis data 6: kolom `tz_on` dan `tz` di `profiles` (`Db.onUpgrade` langkah `< 6`). Keduanya ikut cadangan (`tzOn`, `tz`).
 - Inti Rust meminta kolom `timezone` dari ip-api saat mengetes proxy. `BrowserActivity.findZone` memanggilnya saat profil dibuka. Kalau zona belum diketahui, halaman pertama ditahan sampai jawaban datang (paling lama 8 detik); kalau sudah diketahui, zona lama dipakai dan pengecekan berjalan di latar untuk pembukaan berikutnya.

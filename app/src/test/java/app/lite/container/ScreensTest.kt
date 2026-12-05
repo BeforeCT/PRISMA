@@ -174,6 +174,7 @@ class ScreensTest {
         list(main).onItemLongClickListener!!.onItemLongClick(list(main), null, 0, 1L)
         shot(sheet(), "$mode-3-profile-menu")
         ShadowDialog.getLatestDialog().dismiss()
+        menus(main, mode)
         tapText(content(main), "Massal")
         assertTrue(texts(sheet()).containsAll(listOf("JUMLAH PROFIL", "DAFTAR PROXY", "HALAMAN AWAL")))
         shot(sheet(), "$mode-11-bulk")
@@ -204,6 +205,59 @@ class ScreensTest {
         assertFalse("another profile's download is listed", listed.contains("milik-profil-lain.zip"))
         shot(sheet(), "$mode-10-downloads")
         Downloads.items.clear()
+    }
+
+    /** The drop-down menus of the list, the list narrowed, and the storage sheet. */
+    private fun menus(main: MainActivity, mode: String) {
+        fun open(what: String): View {
+            byDescription(content(main), what).performClick()
+            idle()
+            return Dropdown.current!!.view.parent as View
+        }
+        shot(open("Urutkan"), "$mode-12-sort-menu")
+        shot(open("Saring"), "$mode-13-filter-menu")
+        tapText(Dropdown.current!!.view, "Punya tab")
+        open("Saring")
+        tapText(Dropdown.current!!.view, "Toko (2)")
+        shot(content(main), "$mode-14-profiles-narrowed")
+        byDescription(content(main), "Hapus saringan: Punya tab").performClick()
+        byDescription(content(main), "Hapus saringan: Grup: Toko").performClick()
+        idle()
+        open("Lainnya")
+        tapText(Dropdown.current!!.view, "Penyimpanan")
+        var waited = 0
+        while (texts(sheet()).contains("…") && waited++ < 500) {
+            Thread.sleep(10)
+            idle()
+        }
+        shot(sheet(), "$mode-15-storage")
+        ShadowDialog.getLatestDialog().dismiss()
+    }
+
+    /** A small phone: nothing may be cut off or pushed off the screen. */
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun narrowPhone() {
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        shot(content(main), "narrow-1-profiles")
+        byDescription(content(main), "Saring").performClick()
+        idle()
+        tapText(Dropdown.current!!.view, "Belum pernah dibuka")
+        byDescription(content(main), "Saring").performClick()
+        idle()
+        shot(Dropdown.current!!.view.parent as View, "narrow-3-filter-menu")
+        tapText(Dropdown.current!!.view, "Tanpa grup")
+        shot(content(main), "narrow-2-narrowed")
+        // Every control of the top row is on the screen, whole.
+        val width = content(main).width
+        for (what in listOf("Pilih banyak", "Profil baru", "Lainnya", "Urutkan", "Saring")) {
+            val v = byDescription(content(main), what)
+            val at = IntArray(2).also { v.getLocationInWindow(it) }
+            assertTrue("$what is cut off: ${at[0]}..${at[0] + v.width} of $width", at[0] >= 0 && at[0] + v.width <= width && v.width > 0)
+        }
+        byDescription(content(main), "Pilih banyak").performClick()
+        idle()
+        shot(content(main), "narrow-4-picking")
     }
 
     /** Draws the launcher icon as launchers show it: full adaptive icon, circle, squircle, and the themed (monochrome) layer. */

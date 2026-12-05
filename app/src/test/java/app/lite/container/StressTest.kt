@@ -59,6 +59,8 @@ class StressTest {
     @Before
     fun setUp() {
         ctx = RuntimeEnvironment.getApplication()
+        // Random presses can reach "clear the cache and restart"; the process here is the test's, not the app's.
+        MainActivity.endProcess = {}
         reset()
         Downloads.items.clear()
     }
@@ -344,7 +346,7 @@ class StressTest {
         }
         assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Ekspor selesai"))
         val bytes = file.toByteArray()
-        assertEquals("the backup was written without the password", "LCB2", String(bytes, 0, 4))
+        assertEquals("the backup was written without the password", "LCB3", String(bytes, 0, 4))
         assertEquals(Backup.Kind.FULL, Backup.kind(BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia"))
         dialog()!!.dismiss()
         second.finish()
@@ -593,6 +595,56 @@ class StressTest {
 
     private fun get(forwarder: Int, origin: Int, path: String) =
         raw(forwarder, "GET http://127.0.0.1:$origin$path HTTP/1.1\r\nHost: 127.0.0.1:$origin\r\nConnection: close\r\n\r\n".toByteArray())
+
+    @Test
+    fun aProfileNeverGetsAForwarderWithoutAProxyBehindIt() {
+        // "direct" and "none" are ways to write "no proxy". Opening a profile with one of them must fail,
+        // not start a forwarder that sends its traffic straight out.
+        for (text in listOf("direct", "none", "DIRECT", " none ", "", "   ", "not a proxy at all", "http://")) {
+            assertTrue("a forwarder was started for '$text'", Native.start(text) <= 0)
+        }
+        // A real proxy gets one, on the address of this run and on no other.
+        val host = Native.host
+        assertTrue(host, host.startsWith("127.") && host != "127.0.0.1")
+        val port = Native.start("socks5://user:pw@127.0.0.1:9")
+        assertTrue(port > 0)
+        Socket().use { it.connect(InetSocketAddress(host, port), 3000) }
+        try {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1000) }
+            org.junit.Assert.fail("the forwarder also answers on 127.0.0.1")
+        } catch (_: java.io.IOException) {
+        }
+        // The proxy behind it is unreachable: the request fails there and is not sent directly.
+        val origin = Origin()
+        val got = Socket().use { s ->
+            s.connect(InetSocketAddress(host, port), 3000)
+            s.soTimeout = 40_000
+            s.getOutputStream().write("GET http://127.0.0.1:${origin.port}/ping HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+            readHead(s.getInputStream()) ?: ""
+        }
+        assertTrue(got, got.startsWith("HTTP/1.1 502"))
+        assertEquals(0, origin.hits.get())
+        Native.stop(port)
+
+        // Profiles from someone's file: "no proxy" in words becomes no proxy, so the list shows it as such.
+        assertEquals("", Backup.importedProxy("direct"))
+        assertEquals("", Backup.importedProxy("none"))
+        assertEquals("", Backup.importedProxy(""))
+        assertEquals("http://u:p@1.2.3.4:80", Backup.importedProxy("1.2.3.4:80:u:p"))
+        assertEquals("socks5://h.example:1080", Backup.importedProxy("socks5://h.example:1080"))
+        assertEquals("%%%", Backup.importedProxy("%%%"))
+        val file = java.io.ByteArrayOutputStream().also { o ->
+            java.util.zip.GZIPOutputStream(o).use {
+                it.write("""{"format":"prisma-backup","version":2,"profiles":[{"name":"Titipan","proxy":"direct"},{"name":"Asli","proxy":"9.9.9.9:3128:u:p"}]}""".toByteArray())
+            }
+        }.toByteArray()
+        assertEquals(2, Backup.importMerge(ctx, java.io.BufferedInputStream(java.io.ByteArrayInputStream(file)), "") {}.profiles)
+        val db = Db.get(ctx)
+        val byName = db.ids("").map { db.profile(it)!! }.associateBy { it.name }
+        assertEquals("", byName["Titipan"]!!.proxy)
+        assertEquals("", byName["Titipan"]!!.activeProxy)
+        assertEquals("http://u:p@9.9.9.9:3128", byName["Asli"]!!.proxy)
+    }
 
     @Test
     fun forwarderSurvivesHostileClientsAndStillFailsClosed() {
@@ -1164,7 +1216,7 @@ class StressTest {
         assertTrue(waitFor("Ekspor selesai", "Gagal").contains("Ekspor selesai"))
         dialog()!!.dismiss()
         val bytes = file.toByteArray()
-        assertEquals("the file was written without the password", "LCB2", String(bytes, 0, 4))
+        assertEquals("the file was written without the password", "LCB3", String(bytes, 0, 4))
         assertEquals(1, Backup.verify(BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia"))
         Backup.importMerge(ctx, BufferedInputStream(ByteArrayInputStream(bytes)), "rahasia") {}
         assertEquals("the right profile, not the first one", "Akun / Toko: é", db.profile(db.lastId())!!.name)
@@ -1438,6 +1490,7 @@ class StressTest {
             }
             return when (show.sort) {
                 Show.Sort.Created -> rows.sortedBy { it.id }
+                Show.Sort.Newest -> rows.sortedByDescending { it.id }
                 Show.Sort.Opened -> rows.sortedWith(compareByDescending<M> { it.opened }.thenBy { it.id })
                 Show.Sort.Tabs -> rows.sortedWith(compareByDescending<M> { it.tabs }.thenBy { it.id })
                 Show.Sort.Speed -> rows.sortedWith(compareBy<M> { when (it.state) { 1 -> 0; 2 -> 1; 0 -> 2; else -> 3 } }.thenBy { if (it.state == 1 || it.state == 2) it.ms else 0 }.thenBy { it.id })
@@ -1613,9 +1666,9 @@ class StressTest {
 
         // 3. A check is stopped half way, and another is under way when the screen is closed.
         ProxyCheck.probe = { proxy, _ -> Thread.sleep(40); "OK\n10\n$proxy\n{}" }
+        // The pill undoes the narrowing.
         tap(content(main), "Proxy tidak tersambung")
-        assertTrue(texts(sheet()).contains("✓ Proxy tidak tersambung"))
-        tap(sheet(), "Semua profil")
+        assertEquals(total, profileList(main).adapter.count)
         described("Cek proxy").performClick()
         idle()
         tap(sheet(), "Mulai cek")

@@ -165,7 +165,9 @@ object Bulk {
         for (raw in proxyLines.lines()) {
             if (raw.isBlank()) continue
             val canon = normalize(raw.trim())
-            if (canon.startsWith("ERR ") || canon.length > Db.MAX_PROXY) bad.add(raw.trim().take(80)) else good.add(canon)
+            // A line that means "no proxy" ("direct", "none") is not a proxy either: profiles asked for
+            // with a proxy list must not come out without one.
+            if (canon.isEmpty() || canon.startsWith("ERR ") || canon.length > Db.MAX_PROXY) bad.add(raw.trim().take(80)) else good.add(canon)
         }
         val wanted = count.trim()
         val n = when {
@@ -259,10 +261,11 @@ class Group(val id: Long, val name: String, /** Index into the palette's avatar 
 /** Which profiles the list shows, and in which order. */
 data class Show(val sort: Sort = Sort.Created, val only: Only = Only.All, /** [ALL], 0 for profiles in no group, or the id of one group. */ val group: Long = ALL) {
     enum class Sort(val label: String, internal val sql: String) {
-        Created("Urutan dibuat", "p._id"),
+        Created("Dibuat (terlama dulu)", "p._id"),
+        Newest("Dibuat (terbaru dulu)", "p._id DESC"),
         Opened("Terakhir dibuka", "p.opened DESC, p._id"),
         /** By name, with a number at the end counted as a number: "Akun 2" comes before "Akun 10". */
-        Name("Nama", "RTRIM(p.name, '0123456789') COLLATE NOCASE, CAST(SUBSTR(p.name, LENGTH(RTRIM(p.name, '0123456789')) + 1) AS INTEGER), p.name, p._id"),
+        Name("Nama (A → Z)", "RTRIM(p.name, '0123456789') COLLATE NOCASE, CAST(SUBSTR(p.name, LENGTH(RTRIM(p.name, '0123456789')) + 1) AS INTEGER), p.name, p._id"),
         Tabs("Tab terbanyak", "(SELECT COUNT(*) FROM tabs WHERE tabs.pid = p._id) DESC, p._id"),
         /** Checked and connected first, fastest on top; then slow, unchecked, and not connected. */
         Speed("Proxy tercepat", "CASE p.px_state WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 0 THEN 2 ELSE 3 END, CASE WHEN p.px_state IN (1, 2) THEN p.px_ms ELSE 0 END, p._id"),
@@ -337,6 +340,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
          * larger than that on its own.
          */
         const val MAX_URL = 8000
+        /** Most hosts remembered for one profile. */
+        const val MAX_HOSTS = 20_000L
         const val MAX_PROXY = 2000
         private const val TABS =
             "CREATE TABLE IF NOT EXISTS tabs(pid INTEGER NOT NULL, pos INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, " +
@@ -347,6 +352,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
+        try {
+            // The write-ahead file is cut back to 1 MB after a burst of writing instead of staying at its largest.
+            db.rawQuery("PRAGMA journal_size_limit = 1048576", null).use { it.moveToFirst() }
+        } catch (_: android.database.sqlite.SQLiteException) {
+            // Only space is lost.
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -799,6 +810,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
     fun addHosts(pid: Long, hosts: Collection<String>) {
         if (hosts.isEmpty()) return
         val db = writableDatabase
+        // Every remembered host costs a cookie lookup at each snapshot, and a page can make up any number of them.
+        val room = MAX_HOSTS - android.database.DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM hosts WHERE pid = ?", arrayOf(pid.toString()))
+        if (room <= 0) return
+        @Suppress("NAME_SHADOWING") val hosts = if (hosts.size > room) hosts.take(room.toInt()) else hosts
         db.beginTransaction()
         try {
             val st = db.compileStatement("INSERT OR IGNORE INTO hosts(pid, host) VALUES(?, ?)")

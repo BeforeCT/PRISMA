@@ -36,10 +36,23 @@ fn servers() -> std::sync::MutexGuard<'static, HashMap<u16, JoinHandle<()>>> {
 /// Starts a forwarder on `127.0.0.1:<random port>` for the given proxy string
 /// and returns the port.
 pub fn start(proxy: &str) -> Result<u16, String> {
+    start_on(proxy, "127.0.0.1")
+}
+
+/// Starts a forwarder on `<host>:<random port>`. `host` must be an address of this
+/// device itself (127.x.y.z). The app picks one at random for each run: any app on
+/// the phone can connect to a loopback port, and one that found the forwarder could
+/// send its own traffic through the user's proxy. An address to be guessed among
+/// sixteen million, on top of the port, puts finding it by scanning out of reach.
+pub fn start_on(proxy: &str, host: &str) -> Result<u16, String> {
     let upstream = parse::parse(proxy)?.upstream;
+    let addr: std::net::Ipv4Addr = host.parse().map_err(|_| "bad local address".to_string())?;
+    if !addr.is_loopback() {
+        return Err("the forwarder only listens on this device".to_string());
+    }
     let rt = runtime()?;
     let listener = rt
-        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
+        .block_on(tokio::net::TcpListener::bind((addr, 0)))
         .map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let handle = rt.spawn(net::serve(listener, upstream));
@@ -103,6 +116,14 @@ mod jni_api {
     pub extern "system" fn Java_app_lite_container_Core_start<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, proxy: JString<'l>) -> jint {
         let Some(p) = arg(&mut env, &proxy) else { return -1 };
         crate::start(&p).map(|v| v as jint).unwrap_or(-1)
+    }
+
+    /// Returns the local port on loopback address `host`, or -1.
+    #[no_mangle]
+    pub extern "system" fn Java_app_lite_container_Core_startOn<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, proxy: JString<'l>, host: JString<'l>) -> jint {
+        let Some(p) = arg(&mut env, &proxy) else { return -1 };
+        let Some(h) = arg(&mut env, &host) else { return -1 };
+        crate::start_on(&p, &h).map(|v| v as jint).unwrap_or(-1)
     }
 
     #[no_mangle]

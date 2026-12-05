@@ -53,7 +53,8 @@ import javax.crypto.spec.SecretKeySpec
  * It carries what `backup.json` carries: settings, cookies, bookmarks, open
  * tabs and the fingerprint number, not the site data files.
  *
- * With a password the ZIP is wrapped as `LCB2 | salt(16) | nonce(8) | frames`,
+ * With a password the ZIP is wrapped as `LCB3 | salt(16) | nonce(8) | frames`
+ * (`LCB2`, read but no longer written, is the same with a faster and so weaker key derivation),
  * each frame AES-256-GCM encrypted on its own so large backups stream in
  * constant memory. Version 0.1 files (`gzip` JSON, optionally `LCB1`) can
  * still be merged.
@@ -61,6 +62,47 @@ import javax.crypto.spec.SecretKeySpec
 object Backup {
     private val MAGIC1 = "LCB1".toByteArray()
     private val MAGIC2 = "LCB2".toByteArray()
+    private val MAGIC3 = "LCB3".toByteArray()
+    /** Rounds of key derivation: what a guess at the password costs. */
+    private const val ROUNDS = 600_000
+    private const val ROUNDS_OLD = 120_000
+    /** Writes the format of 0.13 and earlier. Only for checking that such files are still read. */
+    internal var writeOldFormat = false
+    /** Most text unpacked from a profile list, most bytes of a file in the one-piece format of 0.1, most profiles in one file. */
+    private const val MAX_JSON = 1L shl 30
+    private const val MAX_ONE_PIECE = 64 * 1024 * 1024
+    private const val MAX_PROFILES = Bulk.MAX * 4
+    /** Space left free on the device by a restore. */
+    private const val RESERVE = 200L * 1024 * 1024
+    private const val MAX_FILES = 500_000
+    private const val TOO_BIG = "File cadangan terlalu besar."
+    private const val BAD_DB = "Basis data di dalam cadangan rusak atau bukan buatan Prisma."
+
+    /** Stops reading a file made to unpack without end. */
+    private class Capped(input: InputStream, private var left: Long, private val message: String = TOO_BIG) : java.io.FilterInputStream(input) {
+        private fun took(n: Int): Int {
+            if (n > 0) {
+                left -= n
+                if (left < 0) throw IllegalArgumentException(message)
+            }
+            return n
+        }
+
+        override fun read(): Int = super.read().also { if (it >= 0) took(1) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int = took(super.read(b, off, len))
+    }
+
+    /**
+     * A proxy as written in someone's file, in the form the app stores. Text that means "no proxy"
+     * ("direct", "none") becomes no proxy, so the profile is shown as what it is. Text that is not a
+     * proxy at all is kept for the owner to see and fix; such a profile does not open.
+     */
+    internal fun importedProxy(raw: String): String {
+        if (raw.isBlank()) return ""
+        val canon = Native.normalize(raw)
+        return if (canon.startsWith("ERR ")) raw else canon
+    }
     private const val FORMAT = "prisma-backup"
     /** Backups written before the app was renamed carry the old format name and are still read. */
     private val FORMATS = setOf(FORMAT, "litecontainer-backup")
@@ -84,8 +126,8 @@ object Backup {
 
     enum class Kind { JSON_ONLY, FULL }
 
-    private fun key(password: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+    private fun key(password: String, salt: ByteArray, rounds: Int = ROUNDS_OLD): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, rounds, 256)
         return SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
     }
 
@@ -207,21 +249,31 @@ object Backup {
         return if (got == 4) head else ByteArray(0)
     }
 
-    fun isEncrypted(input: BufferedInputStream): Boolean = magic(input).let { it.contentEquals(MAGIC1) || it.contentEquals(MAGIC2) }
+    fun isEncrypted(input: BufferedInputStream): Boolean = magic(input).let { it.contentEquals(MAGIC1) || it.contentEquals(MAGIC2) || it.contentEquals(MAGIC3) }
 
     /** Decrypts if needed and tells which kind of backup follows. */
     private fun open(input: BufferedInputStream, password: String): Pair<Kind, BufferedInputStream> {
         val m = magic(input)
         val plain: InputStream = when {
-            m.contentEquals(MAGIC2) -> {
+            m.contentEquals(MAGIC2) || m.contentEquals(MAGIC3) -> {
                 val head = readHead(input, 28)
-                FrameIn(input, key(password, head.copyOfRange(4, 20)), head.copyOfRange(20, 28))
+                FrameIn(input, key(password, head.copyOfRange(4, 20), if (m.contentEquals(MAGIC3)) ROUNDS else ROUNDS_OLD), head.copyOfRange(20, 28))
             }
             m.contentEquals(MAGIC1) -> {
                 val head = readHead(input, 32)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, key(password, head.copyOfRange(4, 20)), GCMParameterSpec(128, head.copyOfRange(20, 32)))
-                CipherInputStream(input, cipher)
+                // This format is decrypted in one piece, all of it held in memory. Its files were
+                // cookie lists of a few megabytes; a huge one is not a backup.
+                val body = java.io.ByteArrayOutputStream()
+                val piece = ByteArray(64 * 1024)
+                while (true) {
+                    val k = input.read(piece)
+                    if (k < 0) break
+                    require(body.size() + k <= MAX_ONE_PIECE) { TOO_BIG }
+                    body.write(piece, 0, k)
+                }
+                CipherInputStream(java.io.ByteArrayInputStream(body.toByteArray()), cipher)
             }
             else -> input
         }
@@ -238,7 +290,7 @@ object Backup {
         val kind = when {
             got == 2 && sig[0] == 'P'.code.toByte() && sig[1] == 'K'.code.toByte() -> Kind.FULL
             got == 2 && sig[0] == 0x1f.toByte() && sig[1] == 0x8b.toByte() -> Kind.JSON_ONLY
-            plain !== input && !m.contentEquals(MAGIC2) -> throw WrongPassword()
+            plain !== input && m.contentEquals(MAGIC1) -> throw WrongPassword()
             else -> throw IllegalArgumentException("Bukan file cadangan Prisma.")
         }
         return kind to buffered
@@ -286,10 +338,11 @@ object Backup {
         val rnd = SecureRandom()
         val salt = ByteArray(16).also { rnd.nextBytes(it) }
         val nonce = ByteArray(8).also { rnd.nextBytes(it) }
-        stream.write(MAGIC2)
+        val old = writeOldFormat
+        stream.write(if (old) MAGIC2 else MAGIC3)
         stream.write(salt)
         stream.write(nonce)
-        return BufferedOutputStream(FrameOut(stream, key(password, salt), nonce), FRAME)
+        return BufferedOutputStream(FrameOut(stream, key(password, salt, if (old) ROUNDS_OLD else ROUNDS), nonce), FRAME)
     }
 
     private fun marks(db: Db, pid: Long) = JSONArray().apply {
@@ -485,7 +538,8 @@ object Backup {
                     r.beginArray()
                     while (r.hasNext()) {
                         val o = readValue(r) as? JSONObject ?: continue
-                        val id = db.insert(o.optString("name", "Profil"), o.optString("proxy"), o.optString("ua"), o.optString("home"), o.optBoolean("proxyOn", true))
+                        require(n < MAX_PROFILES) { TOO_BIG }
+                        val id = db.insert(o.optString("name", "Profil"), importedProxy(o.optString("proxy")), o.optString("ua"), o.optString("home"), o.optBoolean("proxyOn", true))
                         if (o.optBoolean("desktop")) db.setDesktop(id, true)
                         if (o.optBoolean("tzOn")) db.setTzOn(id, true)
                         Web.zone(o.optString("tz")).takeIf { it.isNotEmpty() }?.let { db.setTz(id, it) }
@@ -541,7 +595,7 @@ object Backup {
             val sink = ByteArray(64 * 1024)
             val result = when (kind) {
                 Kind.JSON_ONLY -> {
-                    val gz = GZIPInputStream(plain)
+                    val gz = Capped(GZIPInputStream(plain), MAX_JSON)
                     val found = readProfiles(db, gz, progress)
                     // Read to the end so a damaged or cut-off file is noticed before committing.
                     while (gz.read(sink) >= 0) Unit
@@ -552,7 +606,7 @@ object Backup {
                     var found: Summary? = null
                     while (found == null) {
                         val e = zip.nextEntry ?: break
-                        if (e.name == "backup.json") found = readProfiles(db, zip, progress)
+                        if (e.name == "backup.json") found = readProfiles(db, Capped(zip, MAX_JSON), progress)
                     }
                     // Read to the end so a damaged or truncated file is noticed before committing.
                     if (found != null) while (zip.nextEntry != null) Unit
@@ -639,26 +693,40 @@ object Backup {
         var haveDb = false
         try {
             val zip = ZipInputStream(plain)
+            // A file made to unpack without end must not fill the phone.
+            val unpacked = Capped(zip, (ctx.filesDir.usableSpace - RESERVE).coerceAtLeast(0), "Penyimpanan perangkat tidak cukup untuk memulihkan cadangan ini.")
             while (true) {
                 val e = zip.nextEntry ?: break
                 if (e.isDirectory) continue
-                val wanted = e.name == "db/lite.db" || e.name.startsWith("webview/")
+                // Service workers are programs a site left behind to run on its later visits. They are
+                // not taken from a file; each site installs its own again when it is next opened.
+                val wanted = e.name == "db/lite.db" || (e.name.startsWith("webview/") && "/service worker/" !in e.name.lowercase())
                 if (!wanted) continue
+                require(files < MAX_FILES) { TOO_BIG }
                 val target = File(root, e.name)
                 // Entry names come from the file; never let one climb out of the staging folder.
                 if (!target.canonicalPath.startsWith(base)) throw IllegalArgumentException("Cadangan berisi nama berkas yang tidak sah.")
                 target.parentFile?.mkdirs()
-                FileOutputStream(target).use { bytes += copy(zip, it) }
+                FileOutputStream(target).use { bytes += copy(unpacked, it) }
                 if (e.name == "db/lite.db") haveDb = true else files++
                 if (files % 50 == 0 && files > 0) progress("$files berkas data situs")
             }
             val sink = ByteArray(64 * 1024)
             while (plain.read(sink) >= 0) Unit
             require(haveDb) { "Cadangan tidak lengkap: basis data profil tidak ada." }
-            val profiles = android.database.sqlite.SQLiteDatabase.openDatabase(File(root, "db/lite.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { d ->
-                // A database from a newer app cannot be opened by this one; restoring it would stop the app from starting.
-                require(d.version <= Db.VERSION) { "Cadangan ini dibuat oleh versi aplikasi yang lebih baru. Perbarui aplikasinya dulu, lalu pulihkan lagi." }
-                d.rawQuery("SELECT COUNT(*) FROM profiles", null).use { c -> c.moveToFirst(); c.getInt(0) }
+            val profiles = try {
+                android.database.sqlite.SQLiteDatabase.openDatabase(File(root, "db/lite.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { d ->
+                    // A database from a newer app cannot be opened by this one; restoring it would stop the app from starting.
+                    require(d.version <= Db.VERSION) { "Cadangan ini dibuat oleh versi aplikasi yang lebih baru. Perbarui aplikasinya dulu, lalu pulihkan lagi." }
+                    // Once swapped in, this file is the app's database. One that is damaged, or that carries
+                    // statements of its own to run on the app's writes, would fail on every start from then on.
+                    require(d.rawQuery("PRAGMA quick_check(1)", null).use { c -> c.moveToFirst() && c.getString(0) == "ok" }) { BAD_DB }
+                    require(android.database.DatabaseUtils.longForQuery(d, "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')", null) == 0L) { BAD_DB }
+                    d.rawQuery("SELECT _id, name, proxy FROM profiles LIMIT 1", null).use { it.moveToFirst() }
+                    d.rawQuery("SELECT COUNT(*) FROM profiles", null).use { c -> c.moveToFirst(); c.getInt(0) }
+                }
+            } catch (_: android.database.sqlite.SQLiteException) {
+                throw IllegalArgumentException(BAD_DB)
             }
             File(root, "db/lite.db-journal").delete()
             File(root, READY).writeText("1")

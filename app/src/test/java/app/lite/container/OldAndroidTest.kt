@@ -33,6 +33,8 @@ class OldAndroidTest {
     @Before
     fun setUp() {
         ctx = RuntimeEnvironment.getApplication()
+        // Random presses can reach "clear the cache and restart"; the process here is the test's, not the app's.
+        MainActivity.endProcess = {}
         reset()
         Downloads.items.clear()
     }

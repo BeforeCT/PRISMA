@@ -56,7 +56,8 @@ Tiga hal yang dijaga sejak awal:
 - **Hapus banyak sekaligus:** tombol centang di kanan atas, atau tahan satu profil lalu **Pilih banyak**. **Pilih semua** mengikuti hasil pencarian.
 - **Jumlah tab dan terakhir dibuka:** di bawah tiap profil tertulis berapa tab yang ditinggalkan terbuka dan kapan profil itu terakhir dibuka, misalnya `2 tab · Dibuka 5 menit lalu`. Profil yang belum pernah dibuka menampilkan `0 tab · Belum pernah dibuka`. Profil yang paling akhir dibuka ditandai `Terakhir dibuka` dengan warna berbeda.
 - **Titik tiga di kanan tiap profil** membuka menu profil (edit, cookie, grup, cek proxy, ekspor, hapus). Tekan lama tetap berfungsi.
-- **Urut dan saring:** tiga tombol di bawah kolom cari. **Urut** menurut urutan dibuat, terakhir dibuka, nama, tab terbanyak, atau proxy tercepat. **Tampil** hanya yang belum pernah dibuka, punya tab, proxy dimatikan, tanpa proxy, proxy tidak tersambung, atau proxy lambat. Urutan diingat; saringan kembali ke "Semua" tiap aplikasi dibuka.
+- **Urut dan saring:** dua tombol ikon di samping kolom cari, masing-masing membuka menu. **Urutkan** menurut urutan dibuat (terlama atau terbaru dulu), terakhir dibuka, nama, tab terbanyak, atau proxy tercepat. **Saring** hanya yang belum pernah dibuka, punya tab, proxy dimatikan, tanpa proxy, proxy tidak tersambung, atau proxy lambat, dan per grup. Saringan yang aktif tampil sebagai label di bawah kolom cari dan dilepas dengan sekali ketuk. Urutan diingat; saringan kembali ke "Semua" tiap aplikasi dibuka.
+- **Penyimpanan:** menu titik tiga di kanan atas > Penyimpanan menampilkan pemakaian ruang dan batas cache halaman (100 MB, 300 MB, 1 GB, atau tanpa batas; bawaan 300 MB). Kalau cache semua profil melewati batas, cache profil yang paling lama tidak dibuka dihapus saat aplikasi dibuka. Login, cookie, tab, dan data situs tidak ikut terhapus.
 - **Grup berwarna:** label di samping nama profil, dengan saringan per grup. Grup ikut cadangan dan berkas satu-profil.
 - **Cek proxy massal:** tombol **Cek proxy** mengecek proxy semua profil yang sedang tampil, delapan sekaligus. Hasilnya tertulis di depan proxy tiap profil: `ID · 320 ms`, `Lambat · US · 4,2 dtk` (3 detik atau lebih), atau `Tidak tersambung` dengan titik merah. Hasil dihapus begitu proxy profil itu diganti.
 - **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, ganti proxy (daftar baru dibagikan berurutan), pindahkan ke grup, atau tutup semua tab.
@@ -72,7 +73,7 @@ Tiga hal yang dijaga sejak awal:
 ### Privasi
 
 - **WebRTC dimatikan di profil ber-proxy.** WebRTC mengirim data langsung dari perangkat tanpa lewat proxy, sehingga situs bisa membaca IP asli. Akibatnya panggilan video dan suara di web tidak berfungsi di profil itu.
-- **Zona waktu ikut proxy** (sakelar per profil, bawaan mati). Halaman melihat jam di lokasi IP keluar proxy, bukan jam ponsel.
+- **Zona waktu ikut IP** (sakelar per profil, bawaan mati). Halaman melihat jam di lokasi IP yang dipakai profil itu, bukan jam ponsel: IP keluar proxy, atau, di profil tanpa proxy, IP jaringan ponsel (IP VPN kalau VPN menyala). Di profil tanpa proxy lokasinya dibaca ulang setiap profil dibuka.
 - **Sidik jari acak** (sakelar per profil, bawaan mati). Gambar canvas, piksel WebGL, dan data audio yang dibaca situs diberi derau sangat kecil yang khas untuk profil itu: berbeda antarprofil, sama setiap kali profil dibuka, dan ikut pindah lewat cadangan. Ini pendekatan yang dipakai Brave.
 - Ketiganya juga berlaku di dalam bingkai (iframe) se-asal, tempat WebView sendiri tidak menjalankan skrip pelindung.
 
@@ -187,6 +188,13 @@ Sebelum mengirim perubahan, `sh test.sh` harus lulus dan `gradle :app:lintReleas
 - Web worker tidak tercakup: di sana halaman masih melihat jam ponsel dan nilai asli.
 - Tanpa sakelar sidik jari acak, sidik jari perangkat sama untuk semua profil.
 - Mode desktop mengubah user agent dan lebar tata letak. Situs masih bisa mengenali layar sentuh dan ukuran layar ponsel lewat JavaScript.
+
+**Aplikasi lain dan berkas dari orang lain**
+
+- Penerus proxy tiap profil mendengarkan di alamat acak dalam ponsel (127.x.y.z) dan port acak, tanpa kata sandi. Aplikasi lain tidak bisa menemukannya dengan memindai, tetapi aplikasi yang mengetahui alamatnya dengan cara lain bisa menumpang proxy selama profil terbuka.
+- "Pulihkan semuanya" menjadikan isi berkas cadangan sebagai data aplikasi. Basis datanya diperiksa lebih dulu, tetapi cookie dan data situs di dalamnya dipakai apa adanya. Pulihkan hanya cadangan buatan sendiri.
+- Situs bisa mengenali Prisma dari objek unduhan yang dipasang di halaman (`PrismaDl`). Ini tidak menghubungkan satu profil dengan profil lain.
+- Layar aplikasi tidak diblokir dari tangkapan layar atau perekam layar.
 
 **Browser**
 

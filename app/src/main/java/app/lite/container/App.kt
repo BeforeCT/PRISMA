@@ -17,6 +17,12 @@ class App : Application() {
         } catch (e: Exception) {
             CrashLog.write(this, e, "restore")
         }
+        // Page caches are kept under the ceiling the user chose, before WebView has any of them open.
+        try {
+            Storage.atStart(this)
+        } catch (e: Exception) {
+            CrashLog.write(this, e, "storage")
+        }
     }
 }
 

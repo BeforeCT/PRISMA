@@ -268,3 +268,47 @@ fn parser_formats() {
     assert!(parse("just-a-host").is_err());
     assert!(parse("1.2.3.4:99999").is_err());
 }
+
+/// What a client that is not the browser can do to a forwarder is bounded: it listens only
+/// on this device, a head with a lone line break is refused, and clients beyond the limit
+/// are turned away while the ones being served go on.
+#[test]
+fn forwarder_listens_on_this_device_only_and_bounds_its_clients() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    assert!(prismacore::start_on("", "0.0.0.0").is_err());
+    assert!(prismacore::start_on("", "192.168.1.5").is_err());
+    assert!(prismacore::start_on("", "not an address").is_err());
+    let port = prismacore::start_on("", "127.83.19.7").expect("a loopback address other than .1");
+    // It answers on the address it was given and on no other.
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    let ask = |head: &[u8]| {
+        let mut s = TcpStream::connect(("127.83.19.7", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        s.write_all(head).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    for head in [&b"GET http://127.0.0.1:9/ HTTP/1.1\r\nA: b\nProxy-Authorization: x\r\n\r\n"[..], b"GET http://127.0.0.1:9/ HTTP/1.1\r\nA: b\rX: y\r\n\r\n"] {
+        let got = ask(head);
+        assert!(got.starts_with("HTTP/1.1 400"), "{got}");
+        assert!(!got.contains("Prisma"), "{got}");
+    }
+    // Idle clients up to the limit are kept; the ones after it are closed at once.
+    let idle: Vec<TcpStream> = (0..700).map(|_| TcpStream::connect(("127.83.19.7", port)).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut closed = 0;
+    for s in &idle {
+        s.set_read_timeout(Some(std::time::Duration::from_millis(20))).unwrap();
+        let mut b = [0u8; 1];
+        if matches!((&*s).read(&mut b), Ok(0)) {
+            closed += 1;
+        }
+    }
+    assert!((150..=250).contains(&closed), "closed {closed} of 700");
+    drop(idle);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(ask(b"GET http://127.0.0.1:9/ HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502"));
+    prismacore::stop(port);
+}

@@ -17,13 +17,13 @@ const LIB = `
 var RTCPeerConnection = function () {}, webkitRTCPeerConnection = function () {}, RTCDataChannel = function () {}, RTCIceCandidate = function () {};
 var fetch = function () {};
 function __hash(a) { var h = 2166136261; for (var i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return (h >>> 0).toString(16); }
-function __connect(n) { if (n instanceof HTMLIFrameElement && !n._win) n._win = __newRealm(n._kind); (n.children || []).forEach(__connect); }
+function __connect(n) { if (n instanceof HTMLIFrameElement && !n._win) n._win = __newRealm(n._kind); (n.children || []).forEach(__connect); if (n._shadow) n._shadow.children.forEach(__connect); }
 function __add(parent, n) {
   if (n instanceof DocumentFragment) { n.children.splice(0).forEach(function (c) { __add(parent, c); }); return; }
   n.parentNode = parent; parent.children.push(n); __connect(n);
 }
 function __parse(parent, html) { var m = String(html).match(/<iframe/g) || []; m.forEach(function () { __add(parent, new HTMLIFrameElement()); }); }
-function __find(n, out) { n.children.forEach(function (c) { if (c._tag === 'IFRAME') out.push(c); __find(c, out); }); return out; }
+function __find(n, out, all) { n.children.forEach(function (c) { if (all || c._tag === 'IFRAME') out.push(c); __find(c, out, all); }); return out; }
 class Node {
   constructor() { this.children = []; this.parentNode = null; }
   appendChild(n) { __add(this, n); return n; }
@@ -35,7 +35,8 @@ class Element extends Node {
   get nodeType() { return 1; }
   get tagName() { return this._tag; }
   get firstElementChild() { return this.children[0] || null; }
-  querySelectorAll(sel) { return __find(this, []); }
+  querySelectorAll(sel) { return __find(this, [], sel === '*'); }
+  attachShadow() { var r = new ShadowRoot(); r.host = this; this._shadow = r; return r; }
   append() { for (var i = 0; i < arguments.length; i++) __add(this, arguments[i]); }
   prepend() { for (var i = 0; i < arguments.length; i++) __add(this, arguments[i]); }
   insertAdjacentElement(where, n) { __add(this, n); return n; }
@@ -52,7 +53,8 @@ class HTMLIFrameElement extends Element {
 }
 class DocumentFragment extends Node {
   get nodeType() { return 11; }
-  querySelectorAll(sel) { return __find(this, []); }
+  get firstElementChild() { return this.children[0] || null; }
+  querySelectorAll(sel) { return __find(this, [], sel === '*'); }
   append() { for (var i = 0; i < arguments.length; i++) __add(this, arguments[i]); }
 }
 class Document extends Node {
@@ -109,7 +111,12 @@ class AudioBuffer {
 }
 var document = new Document(); document._root = new Element('HTML');
 // Classes are visible as properties of the window, as in a browser.
-[Node, Element, HTMLIFrameElement, DocumentFragment, Document, MutationObserver, HTMLCanvasElement, CanvasRenderingContext2D, WebGLRenderingContext, AudioBuffer].forEach(function (c) {
+class ShadowRoot extends DocumentFragment {}
+class Range {
+  insertNode(n) { __add(document._root, n); }
+  surroundContents(n) { __add(document._root, n); }
+}
+[ShadowRoot, Range, Node, Element, HTMLIFrameElement, DocumentFragment, Document, MutationObserver, HTMLCanvasElement, CanvasRenderingContext2D, WebGLRenderingContext, AudioBuffer].forEach(function (c) {
   Object.defineProperty(globalThis, c.name, { value: c, writable: true, enumerable: false, configurable: true });
 });
 `;
@@ -165,6 +172,29 @@ const quiet = (f) => { try { f(); return true; } catch (e) { return false; } };
   // A frame in the page's own markup comes through the parser; the observer sees it.
   const parsed = w.__eval('var p = new HTMLIFrameElement(); p.parentNode = document._root; document._root.children.push(p); p._win = __newRealm(""); __observers.forEach(function (cb) { cb([{ addedNodes: [p] }]); }); p');
   check('frame reached when it comes from the parser', parsed._win.RTCPeerConnection === undefined);
+  for (const [how, code] of [
+    ['Range.insertNode', 'var rg = new Range(), i7 = document.createElement("iframe"); rg.insertNode(i7); i7'],
+    ['Range.surroundContents', 'var rh = new Range(), wrapA = document.createElement("div"), i8 = document.createElement("iframe"); wrapA.children.push(i8); i8.parentNode = wrapA; rh.surroundContents(wrapA); i8'],
+    // A selector does not see into a shadow tree; the frame inside is found through its host.
+    ['a shadow tree', 'var hostA = document.createElement("div"), srA = hostA.attachShadow({ mode: "closed" }), i9 = document.createElement("iframe"); srA.children.push(i9); i9.parentNode = srA; document.documentElement.appendChild(hostA); i9'],
+    ['a shadow tree inside what is added', 'var outer = document.createElement("div"), hostB = document.createElement("div"), srB = hostB.attachShadow({ mode: "open" }), i10 = document.createElement("iframe"); srB.children.push(i10); i10.parentNode = srB; outer.children.push(hostB); hostB.parentNode = outer; document.documentElement.appendChild(outer); i10'],
+    ['a shadow tree inside a shadow tree', 'var hostC = document.createElement("div"), srC = hostC.attachShadow({ mode: "open" }), hostD = document.createElement("div"), srD = hostD.attachShadow({ mode: "closed" }), i11 = document.createElement("iframe"); srD.children.push(i11); i11.parentNode = srD; srC.children.push(hostD); hostD.parentNode = srC; document.documentElement.appendChild(hostC); i11'],
+  ]) {
+    const el = w.__eval(code);
+    check('frame reached when added with ' + how, !!el._win && el._win.RTCPeerConnection === undefined);
+  }
+  // A frame the page got to before this script: whatever the page replaced there must not receive the settings.
+  const spied = w.__eval(`
+    var sp = document.createElement("iframe"); sp._win = __newRealm("");
+    sp._win.__eval("var leaked = []; var __p = JSON.parse; JSON.parse = function (s) { leaked.push(String(s)); return __p(s); }; var __e = eval; eval = function (s) { leaked.push(String(s)); return function (c) { leaked.push(String(c)); }; };");
+    sp.contentWindow; sp`);
+  check('a frame the page changed first is still covered', spied._win.RTCPeerConnection === undefined);
+  check('and learns nothing of the settings: ' + spied._win.__eval('leaked.length'), spied._win.__eval('leaked.join("")').indexOf('k1') < 0 && spied._win.__eval('leaked.length') === 0);
+  const hooked = w.__eval(`
+    var hk = document.createElement("iframe"); hk._win = __newRealm("");
+    hk._win.__eval("var seen = []; var __c = String.prototype.charCodeAt; String.prototype.charCodeAt = function () { seen.push(String(this)); return __c.apply(this, arguments); };");
+    hk.contentWindow; hk`);
+  check('a replaced string method in a frame is noticed too', hooked._win.RTCPeerConnection === undefined && hooked._win.__eval('seen.length') === 0);
   check('frame inside a frame', quiet(() => {
     const inner = viaAppend._win.__eval('var n = document.createElement("iframe"); document.documentElement.appendChild(n); n');
     if (inner._win.RTCPeerConnection !== undefined) throw new Error('nested');

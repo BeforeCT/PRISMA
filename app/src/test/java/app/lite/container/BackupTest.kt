@@ -456,6 +456,100 @@ class BackupTest {
     }
 
     @Test
+    fun fullRestoreRefusesADatabaseThatWouldBreakTheAppAndLeavesServiceWorkersOut() {
+        seed()
+        var realDb = ByteArray(0)
+        java.util.zip.ZipInputStream(ByteArrayInputStream(export(""))).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                if (e.name == "db/lite.db") realDb = z.readBytes()
+            }
+        }
+        fun pack(dbBytes: ByteArray, vararg extra: String) = ByteArrayOutputStream().also { o ->
+            java.util.zip.ZipOutputStream(o).use { z ->
+                z.putNextEntry(java.util.zip.ZipEntry("db/lite.db")); z.write(dbBytes); z.closeEntry()
+                for (name in extra) { z.putNextEntry(java.util.zip.ZipEntry(name)); z.write("x".toByteArray()); z.closeEntry() }
+            }
+        }.toByteArray()
+        fun altered(change: (android.database.sqlite.SQLiteDatabase) -> Unit): ByteArray {
+            val f = File(ctx.cacheDir, "altered.db").apply { writeBytes(realDb) }
+            android.database.sqlite.SQLiteDatabase.openDatabase(f.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use(change)
+            return f.readBytes().also { f.delete(); File(f.path + "-journal").delete() }
+        }
+        val hostile = mapOf(
+            "a trigger" to altered { it.execSQL("CREATE TRIGGER boom AFTER UPDATE ON profiles BEGIN DELETE FROM profiles; END") },
+            "a view" to altered { it.execSQL("CREATE VIEW v AS SELECT * FROM profiles") },
+            "no profile table" to altered { it.execSQL("DROP TABLE profiles") },
+            "a profile table of another shape" to altered { it.execSQL("DROP TABLE profiles"); it.execSQL("CREATE TABLE profiles(x)") },
+            "not a database" to ByteArray(8192) { (it * 31).toByte() },
+            "a damaged page" to realDb.copyOf().also { b -> for (i in 4096 until minOf(b.size, 12288)) b[i] = 0x5a },
+        )
+        for ((what, bytes) in hostile) {
+            try {
+                Backup.stageRestore(ctx, stream(pack(bytes)), "") {}
+                fail("a database with $what must not be staged")
+            } catch (_: IllegalArgumentException) {
+            }
+            assertFalse(what, Backup.hasStaged(ctx))
+        }
+        // The genuine database is taken. Service workers in the file are not.
+        val s = Backup.stageRestore(ctx, stream(pack(realDb, "webview/Default/Cookies", "webview/Default/Service Worker/Database/000003.log", "webview/p3/service worker/x")), "") {}
+        assertEquals(1, s.files)
+        assertTrue(Backup.hasStaged(ctx))
+        assertTrue(File(ctx.filesDir, "restore/webview/Default/Cookies").isFile)
+        assertFalse(File(ctx.filesDir, "restore/webview/Default/Service Worker").exists())
+        File(ctx.filesDir, "restore").deleteRecursively()
+
+        // A file in the one-piece format of 0.1 that is far larger than any such backup is refused before it is held in memory.
+        try {
+            Backup.kind(stream("LCB1".toByteArray() + ByteArray(65 * 1024 * 1024)), "x")
+            fail("an oversized old-format file must be refused")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
+    fun backupsOfEarlierVersionsAreStillReadAndSecretsAreNotShown() {
+        seed()
+        val db = Db.get(ctx)
+        Backup.writeOldFormat = true
+        val old = try { export("pw") } finally { Backup.writeOldFormat = false }
+        assertEquals("LCB2", String(old, 0, 4))
+        val now = export("pw")
+        assertEquals("LCB3", String(now, 0, 4))
+        for (bytes in listOf(old, now)) {
+            assertEquals(Backup.Kind.FULL, Backup.kind(stream(bytes), "pw"))
+            assertEquals(db.count().toInt(), Backup.verify(stream(bytes), "pw"))
+            try {
+                Backup.kind(stream(bytes), "salah")
+                fail("wrong password accepted")
+            } catch (_: Backup.WrongPassword) {
+            }
+        }
+        // A password is not shown in the list, in whatever form the proxy was stored.
+        assertEquals("socks5://h.example:1080", maskProxy("socks5://user:rahasia@h.example:1080"))
+        assertEquals("h.example:1080", maskProxy("user:rahasia@h.example:1080"))
+        assertEquals("h.example:1080", maskProxy("h.example:1080:user:rahasia"))
+        assertEquals("http://h.example:1080", maskProxy("http://h.example:1080:user:rahasia"))
+        assertEquals("h.example:1080", maskProxy("h.example:1080"))
+        assertEquals("socks5://[::1]:1080", maskProxy("socks5://[::1]:1080"))
+        assertEquals("Tanpa proxy", maskProxy(""))
+        // What is copied with cookies in it is marked as a secret for the system's clipboard preview.
+        assertTrue(secretClip("cookie", "auth_token=abc").description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+        // A page cannot make a profile remember hosts without end.
+        val id = db.ids("")[0]
+        db.addHosts(id, (0 until 12_000).map { "a$it.wild.example" })
+        db.addHosts(id, (0 until 12_000).map { "b$it.wild.example" })
+        assertTrue(db.hosts(id).size.toLong() <= Db.MAX_HOSTS)
+        db.addHosts(id, listOf("late.example"))
+        assertFalse(db.hosts(id).contains("late.example"))
+        // A list of proxies that only says "no proxy" does not make profiles without one.
+        val plan = Bulk.plan("Akun", "3", "direct\nnone", 0) { if (it == "direct" || it == "none") "" else "http://$it" }
+        assertEquals(0, plan.profiles.size)
+        assertEquals(listOf("direct", "none"), plan.bad)
+    }
+
+    @Test
     fun version01BackupsStillMergeButCannotFullRestore() {
         val json = """{"format":"litecontainer-backup","version":1,"profiles":[{"name":"A","proxy":"socks5://h:1","ua":"","home":"","cookies":[{"domain":".x.com","name":"auth_token","value":"T","path":"/","secure":true,"httpOnly":true,"hostOnly":false,"session":true}]}]}"""
         val gz = ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(json.toByteArray()) } }.toByteArray()
@@ -602,8 +696,9 @@ class BackupTest {
 
         // Bad lines are reported and skipped.
         val mixed = plan("", "1.1.1.1:80\nnot a proxy\ndirect")
-        assertEquals(listOf("http://1.1.1.1:80", ""), mixed.profiles.map { it.second })
-        assertEquals(listOf("not a proxy"), mixed.bad)
+        // "direct" among proxies is a line that is not a proxy; it does not make a profile without one.
+        assertEquals(listOf("http://1.1.1.1:80"), mixed.profiles.map { it.second })
+        assertEquals(listOf("not a proxy", "direct"), mixed.bad)
         // If every typed proxy is bad, nothing is created rather than profiles on the real IP.
         val allBad = plan("10", "oops\nnope")
         assertEquals(0, allBad.profiles.size)
@@ -857,7 +952,7 @@ class BackupTest {
         val text = java.util.zip.GZIPInputStream(ByteArrayInputStream(files[""]!!)).readBytes().toString(Charsets.UTF_8)
         for (other in listOf("Akun 2", "user2", "p2-v", "shared.example", "home4.example")) assertFalse("the file carries '$other'", text.contains(other))
         assertTrue(text.contains("Akun 3") && text.contains("p3-v"))
-        assertEquals("LCB2", String(files["s3cret"]!!, 0, 4))
+        assertEquals("LCB3", String(files["s3cret"]!!, 0, 4))
 
         for ((pw, bytes) in files) {
             assertEquals(Backup.Kind.JSON_ONLY, Backup.kind(stream(bytes), pw))
@@ -1625,24 +1720,52 @@ class BackupTest {
         tap(sheet(), "Pindahkan ke grup")
         tap(sheet(), "Toko")
         assertEquals(listOf("Dua", "Toko"), rows()[1].subList(1, 3))
-        // Order.
-        tap(Monkey.content(screen.get()), "Urut: Urutan dibuat")
-        assertTrue(Monkey.texts(sheet()).contains("✓ Urutan dibuat"))
-        tap(sheet(), "Nama")
+        // Order: a menu that drops down from the button, with a tick on the one in use.
+        fun menu() = Dropdown.current!!.view
+        fun ticked() = Monkey.all(menu(), View::class.java).mapNotNull { it.contentDescription?.toString() }.filter { it.endsWith(", dipilih") }
+        assertFalse("nothing is narrowed, so no pill is shown", Monkey.all(Monkey.content(screen.get()), View::class.java).any { it.contentDescription?.startsWith("Hapus saringan") == true })
+        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        Monkey.idle()
+        assertEquals(Show.Sort.values().map { it.label }, Monkey.texts(menu()))
+        assertEquals(listOf("Dibuat (terlama dulu), dipilih"), ticked())
+        tap(menu(), "Nama (A → Z)")
+        assertEquals("the menu closes when something is chosen", null, Dropdown.current)
         assertEquals(listOf("Dua", "Satu", "Tiga"), rows().map { it[1] })
-        assertTrue(Monkey.texts(Monkey.content(screen.get())).contains("Urut: Nama"))
-        // Group.
-        tap(Monkey.content(screen.get()), "Grup: Semua")
-        tap(sheet(), "Toko (2)")
+        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        Monkey.idle()
+        assertEquals(listOf("Nama (A → Z), dipilih"), ticked())
+        tap(menu(), "Dibuat (terbaru dulu)")
+        assertEquals(listOf("Tiga", "Dua", "Satu"), rows().map { it[1] })
+        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        Monkey.idle()
+        tap(menu(), "Nama (A → Z)")
+        // Group, from the other button. What narrows the list is shown as a pill that undoes it.
+        described(Monkey.content(screen.get()), "Saring").performClick()
+        Monkey.idle()
+        assertTrue(Monkey.texts(menu()).toString(), Monkey.texts(menu()).containsAll(listOf("TAMPILKAN", "Semua profil", "GRUP", "Semua grup", "Toko (2)", "Tanpa grup", "Kelola grup…")))
+        assertEquals(listOf("Semua profil, dipilih", "Semua grup, dipilih"), ticked())
+        tap(menu(), "Toko (2)")
         assertEquals(listOf("Dua", "Satu"), rows().map { it[1] })
         assertTrue(Monkey.texts(Monkey.content(screen.get())).containsAll(listOf("Grup: Toko", "2 dari 3 profil")))
-        tap(Monkey.content(screen.get()), "Grup: Toko")
-        tap(sheet(), "Semua grup")
+        described(Monkey.content(screen.get()), "Hapus saringan: Grup: Toko").performClick()
+        Monkey.idle()
+        assertEquals(3, rows().size)
+        assertFalse(Monkey.texts(Monkey.content(screen.get())).contains("Grup: Toko"))
+        // A second menu replaces the first; leaving the screen closes it.
+        described(Monkey.content(screen.get()), "Saring").performClick()
+        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        Monkey.idle()
+        assertEquals(Show.Sort.values().size, Monkey.texts(menu()).size)
+        screen.pause()
+        assertEquals(null, Dropdown.current)
+        screen.resume()
+        Monkey.idle()
         // Narrowing, then a check of what is shown.
-        tap(Monkey.content(screen.get()), "Tampil: Semua")
-        tap(sheet(), "Proxy tidak tersambung")
+        described(Monkey.content(screen.get()), "Saring").performClick()
+        Monkey.idle()
+        tap(menu(), "Proxy tidak tersambung")
         assertEquals(listOf("Tiga"), rows().map { it[1] })
-        assertTrue(Monkey.texts(Monkey.content(screen.get())).contains("1 dari 3 profil"))
+        assertTrue(Monkey.texts(Monkey.content(screen.get())).containsAll(listOf("Proxy tidak tersambung", "1 dari 3 profil")))
         described(Monkey.content(screen.get()), "Cek proxy").performClick()
         Monkey.idle()
         assertTrue(Monkey.texts(sheet()).toString(), Monkey.texts(sheet()).contains("Cek 1 proxy?"))
@@ -1661,8 +1784,196 @@ class BackupTest {
         screen.get().finish()
         val again = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
         Monkey.idle()
-        assertTrue(Monkey.texts(Monkey.content(again.get())).containsAll(listOf("Urut: Nama", "Tampil: Semua", "Grup: Semua", "3 profil")))
+        assertTrue(Monkey.texts(Monkey.content(again.get())).contains("3 profil"))
+        assertFalse(Monkey.all(Monkey.content(again.get()), View::class.java).any { it.contentDescription?.startsWith("Hapus saringan") == true })
+        described(Monkey.content(again.get()), "Urutkan").performClick()
+        Monkey.idle()
+        assertEquals(listOf("Nama (A → Z), dipilih"), ticked())
+        Dropdown.close()
         again.get().finish()
         ProxyCheck.probe = { _, _ -> "ERR\nuji" }
+    }
+
+    @Test
+    fun storageIsMeasuredAndKeptUnderACeiling() {
+        val cache = File(ctx.cacheDir, "WebView")
+        val data = ctx.getDir("webview", Context.MODE_PRIVATE)
+        cache.deleteRecursively()
+        data.deleteRecursively()
+        fun make(root: File, path: String, kb: Int, age: Long): File = File(root, path).apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(kb * 1024))
+            setLastModified(System.currentTimeMillis() - age * 86_400_000L)
+        }
+        fun seed() {
+            cache.deleteRecursively()
+            data.deleteRecursively()
+            // Page caches: one folder per profile, last used 9, 5 and 1 days ago.
+            make(cache, "Profile 1/HTTP Cache/Cache_Data/a", 400, 9)
+            make(cache, "Profile 1/HTTP Cache/Cache_Data/b", 100, 30)
+            make(cache, "Profile 2/HTTP Cache/Cache_Data/a", 300, 5)
+            make(cache, "Profile 3/HTTP Cache/Cache_Data/a", 200, 1)
+            // What sites keep, with rebuilt folders in between.
+            make(data, "Profile 1/Cookies", 20, 9)
+            make(data, "Profile 1/Local Storage/leveldb/000003.log", 30, 9)
+            make(data, "Profile 1/IndexedDB/https_x.com_0.indexeddb.leveldb/1.ldb", 40, 9)
+            make(data, "Profile 1/Service Worker/CacheStorage/abc/index", 50, 9)
+            make(data, "Profile 1/Service Worker/ScriptCache/index", 10, 9)
+            make(data, "Profile 1/GPUCache/data_1", 60, 20)
+            make(data, "Profile 1/Code Cache/js/index", 70, 3)
+            make(data, "Profile 2/Cookies", 20, 5)
+            make(data, "Profile 2/cache/x", 80, 40)
+            make(data, "Local State", 5, 1)
+        }
+        val kept = listOf("Profile 1/Cookies", "Profile 1/Local Storage/leveldb/000003.log", "Profile 1/IndexedDB/https_x.com_0.indexeddb.leveldb/1.ldb", "Profile 1/Service Worker/CacheStorage/abc/index", "Profile 1/Service Worker/ScriptCache/index", "Profile 2/Cookies", "Local State")
+        fun siteDataWhole() = kept.all { File(data, it).isFile }
+        val kb = 1024L
+
+        seed()
+        val u = Storage.usage(ctx)
+        assertEquals("page caches and rebuilt folders", (400 + 100 + 300 + 200 + 60 + 70 + 80) * kb, u.cache)
+        assertEquals("logins and site storage", (20 + 30 + 40 + 50 + 10 + 20 + 5) * kb, u.site)
+        assertEquals(u.site + u.cache + u.database + u.other, u.total)
+
+        // Under the ceiling: nothing is touched.
+        assertEquals(0L, Storage.trim(ctx, 2000 * kb))
+        assertEquals((1210) * kb, Storage.usage(ctx).cache)
+        // Over it: the least recently used go first, and only as many as needed.
+        // By newest file: data/Profile 2/cache (40 d), GPUCache (20), cache/Profile 1 (9), cache/Profile 2 (5), Code Cache (3), cache/Profile 3 (1).
+        assertEquals((80 + 60 + 500) * kb, Storage.trim(ctx, 600 * kb))
+        assertFalse(File(data, "Profile 2/cache").exists() || File(data, "Profile 1/GPUCache").exists() || File(cache, "Profile 1").exists())
+        assertTrue(File(cache, "Profile 2/HTTP Cache/Cache_Data/a").isFile && File(data, "Profile 1/Code Cache/js/index").isFile && File(cache, "Profile 3/HTTP Cache/Cache_Data/a").isFile)
+        assertTrue("logins and site data are never deleted", siteDataWhole())
+        assertEquals(570 * kb, Storage.usage(ctx).cache)
+        // A ceiling of nothing empties every cache and still leaves the site data.
+        assertEquals(570 * kb, Storage.trim(ctx, 0))
+        assertEquals(0L, Storage.usage(ctx).cache)
+        assertTrue(siteDataWhole())
+        assertEquals((20 + 30 + 40 + 50 + 10 + 20 + 5) * kb, Storage.usage(ctx).site)
+        // Nothing there at all.
+        cache.deleteRecursively()
+        data.deleteRecursively()
+        assertEquals(0L, Storage.trim(ctx, 0))
+        assertEquals(0L, Storage.usage(ctx).cache)
+
+        // Told to stop before it starts: nothing is deleted.
+        seed()
+        assertEquals(0L, Storage.trim(ctx, 0) { true })
+        assertEquals(1210 * kb, Storage.usage(ctx).cache)
+        // Stopped part of the way: whatever it had not reached is whole, and the site data always is.
+        var asked = 0
+        Storage.trim(ctx, 0) { ++asked > 60 }
+        assertTrue(siteDataWhole())
+
+        // A link out of the cache is removed as a link; what it points at is not followed.
+        seed()
+        val precious = make(ctx.filesDir, "precious/keep.txt", 1, 0)
+        java.nio.file.Files.createSymbolicLink(File(cache, "Profile 1/out").toPath(), precious.parentFile!!.toPath())
+        java.nio.file.Files.createSymbolicLink(File(data, "Profile 1/GPUCache/out").toPath(), File(data, "Profile 1/Cookies").toPath())
+        assertEquals("a link adds nothing to the count", 1210 * kb, Storage.usage(ctx).cache)
+        Storage.trim(ctx, 0)
+        assertTrue(precious.isFile && siteDataWhole())
+        assertFalse(File(cache, "Profile 1").exists())
+        precious.parentFile!!.deleteRecursively()
+
+        // The ceiling the user chose.
+        assertEquals(Storage.DEFAULT_LIMIT, Storage.limit(ctx))
+        for (mb in Storage.LIMITS) {
+            Storage.setLimit(ctx, mb)
+            assertEquals(mb, Storage.limit(ctx))
+        }
+        Storage.setLimit(ctx, 7)
+        assertEquals(Storage.DEFAULT_LIMIT, Storage.limit(ctx))
+        ctx.getSharedPreferences("storage", Context.MODE_PRIVATE).edit().putInt("limit", -5).commit()
+        assertEquals(Storage.DEFAULT_LIMIT, Storage.limit(ctx))
+
+        // At the start of the app. Asked to clear: done there and then, once.
+        seed()
+        Storage.askClear(ctx)
+        Storage.atStart(ctx)
+        assertEquals(0L, Storage.usage(ctx).cache)
+        assertTrue(siteDataWhole())
+        seed()
+        Storage.setLimit(ctx, 0)
+        Storage.atStart(ctx)
+        Storage.settle()
+        assertEquals("no ceiling, and the request to clear was used up", 1210 * kb, Storage.usage(ctx).cache)
+        // With a ceiling the work is done on its own thread; whoever needs WebView waits for it.
+        make(cache, "Profile 9/HTTP Cache/big", 150 * 1024, 60)
+        Storage.setLimit(ctx, 100)
+        val ran = java.util.concurrent.CountDownLatch(1)
+        Storage.atStart(ctx)
+        Storage.afterTrim { ran.countDown() }
+        assertTrue(ran.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        Storage.settle()
+        assertFalse("the oldest and largest went", File(cache, "Profile 9").exists())
+        assertEquals(1210 * kb, Storage.usage(ctx).cache)
+        var later = false
+        Storage.afterTrim { later = true }
+        assertTrue("with nothing under way it runs at once", later)
+        // Stopped while under way: settle returns, and nothing but caches was touched.
+        repeat(40) { p -> repeat(40) { f -> make(cache, "Profile ${100 + p}/HTTP Cache/f$f", 1, 60) } }
+        make(cache, "Profile 9/HTTP Cache/big", 150 * 1024, 90)
+        Storage.atStart(ctx)
+        Storage.settle()
+        Storage.settle()
+        assertTrue(siteDataWhole())
+        Storage.setLimit(ctx, Storage.DEFAULT_LIMIT)
+        cache.deleteRecursively()
+        data.deleteRecursively()
+
+        // Sizes as they are shown.
+        assertEquals(listOf("0 KB", "1 KB", "1 KB", "2 KB", "1024 KB", "1,0 MB", "1,5 MB", "300,0 MB", "1,0 GB", "2,5 GB", "0 KB"),
+            listOf(0L, 1L, 1024L, 1025L, 1024 * 1024L - 1, 1024 * 1024L, 1536 * 1024L, 300 * 1024 * 1024L, 1024L * 1024 * 1024, 2560L * 1024 * 1024, -5L).map { Storage.size(it) })
+
+        // The database gives back the space of deleted profiles.
+        wipe()
+        var db = Db.get(ctx)
+        val file = ctx.getDatabasePath("lite.db")
+        fun onDisk(): Long {
+            db.readableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            return file.length()
+        }
+        val jar = CookieText.toJson((0 until 40).map { Ck("c$it", "v".repeat(60) + it, ".s$it.example", expires = 1_900_000_000, secure = true) })
+        db.writableDatabase.beginTransaction()
+        val made = (1..1500).map { n -> db.insert("Akun $n", "socks5://u$n:p@h$n.example:1080").also { db.setJar(it, jar, false); db.saveTabs(it, listOf(SavedTab("https://x.com/$n", "X")), 0) } }
+        db.writableDatabase.setTransactionSuccessful()
+        db.writableDatabase.endTransaction()
+        val full = onDisk()
+        db.deleteMany(made.drop(20))
+        val afterDelete = onDisk()
+        // The file gives the room back by itself; nothing has to be run for it.
+        assertTrue("deleting most profiles shrinks the file: $full -> $afterDelete", afterDelete < full / 5)
+        assertEquals(20L, db.count())
+        assertEquals(jar, db.jar(made[7])!!.first)
+        assertEquals(1, db.tabs(made[19]).first.size)
+        println("STORAGE db_1500_profiles_bytes=$full after_deleting_1480=$afterDelete")
+
+        // On the screen.
+        db.insert("Satu", "")
+        make(cache, "Profile 1/HTTP Cache/a", 2048, 1)
+        make(data, "Profile 1/Cookies", 512, 1)
+        val screen = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        Monkey.idle()
+        Monkey.all(Monkey.content(screen.get()), View::class.java).first { it.contentDescription?.toString() == "Lainnya" }.performClick()
+        Monkey.idle()
+        assertEquals(listOf("Penyimpanan", "Cadangan otomatis", "Kelola grup…"), Monkey.texts(Dropdown.current!!.view))
+        Monkey.all(Dropdown.current!!.view, android.widget.TextView::class.java).first { it.text.toString() == "Penyimpanan" }.let { (it.parent as View).performClick() }
+        Monkey.idle()
+        fun sheetTexts() = Monkey.texts(Monkey.dialog()!!.window!!.decorView)
+        var waited = 0
+        while (sheetTexts().contains("…") && waited++ < 500) {
+            Thread.sleep(10)
+            Monkey.idle()
+        }
+        val shown = sheetTexts()
+        assertTrue(shown.toString(), shown.containsAll(listOf("Penyimpanan", "Data situs dan login", "512 KB", "Cache halaman", "2,0 MB", "Basis data profil", "Total", "100 MB", "300 MB", "1 GB", "Tanpa batas", "Bersihkan cache sekarang")))
+        Monkey.all(Monkey.dialog()!!.window!!.decorView, android.widget.TextView::class.java).first { it.text.toString() == "1 GB" }.performClick()
+        assertEquals(1000, Storage.limit(ctx))
+        Monkey.dialog()!!.dismiss()
+        screen.get().finish()
+        Storage.setLimit(ctx, Storage.DEFAULT_LIMIT)
+        cache.deleteRecursively()
+        data.deleteRecursively()
     }
 }

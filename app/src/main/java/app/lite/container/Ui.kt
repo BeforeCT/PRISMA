@@ -122,7 +122,7 @@ fun Context.caption(s: String) = text(s.uppercase(), Type.Caption, pal.label2).a
 
 /** Stroke icons drawn on a 24 x 24 grid, in the spirit of SF Symbols. */
 enum class Glyph {
-    Plus, Close, Back, Forward, Chevron, Search, More, Reload, Cookie, Globe, Shield, Grid, Download, Copy, List, Check, Upload, Star
+    Plus, Close, Back, Forward, Chevron, Search, More, Reload, Cookie, Globe, Shield, Grid, Download, Copy, List, Check, Upload, Star, Sort, Filter
 }
 
 class Icon(private val glyph: Glyph, color: Int, private val strokeUnits: Float = 1.9f, private val filled: Boolean = false) : Drawable() {
@@ -165,6 +165,10 @@ class Icon(private val glyph: Glyph, color: Int, private val strokeUnits: Float 
             Glyph.Forward -> line(9.5f, 5f, 16.5f, 12f, 9.5f, 19f)
             Glyph.Chevron -> line(10f, 7.5f, 14.5f, 12f, 10f, 16.5f)
             Glyph.Check -> line(5.5f, 12.5f, 10f, 17f, 18.5f, 7.5f)
+            // Lines growing shorter beside an arrow pointing down: "in this order".
+            Glyph.Sort -> { line(4f, 7f, 13f, 7f); line(4f, 12f, 11f, 12f); line(4f, 17f, 9f, 17f); line(17.5f, 6f, 17.5f, 18f); line(14f, 14.5f, 17.5f, 18f, 21f, 14.5f) }
+            // Lines growing shorter towards the bottom, like a funnel: "only some of these".
+            Glyph.Filter -> { line(4f, 7f, 20f, 7f); line(7f, 12f, 17f, 12f); line(10f, 17f, 14f, 17f) }
             Glyph.Search -> { path.addCircle(10.5f, 10.5f, 6f, Path.Direction.CW); line(15f, 15f, 19.5f, 19.5f) }
             Glyph.More -> { dot(c, 5.5f, 12f, 1.7f); dot(c, 12f, 12f, 1.7f); dot(c, 18.5f, 12f, 1.7f) }
             Glyph.Reload -> {
@@ -513,6 +517,101 @@ class Sheet(private val activity: Activity, title: String? = null, message: Stri
     }
 }
 
+/**
+ * A menu that drops down from the control that was pressed. What is chosen now carries a tick.
+ * Only one is open at a time.
+ */
+class Dropdown(private val activity: Activity) {
+    private val body = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, activity.dp(6), 0, activity.dp(6))
+    }
+    /** The rows of the menu. */
+    val view: View get() = body
+    private var popup: android.widget.PopupWindow? = null
+
+    fun header(label: String): Dropdown {
+        body.addView(activity.text(label.uppercase(), Type.Caption, activity.pal.label2, 1).apply { setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(4)) })
+        return this
+    }
+
+    fun divider(): Dropdown {
+        body.addView(View(activity).apply { setBackgroundColor(activity.pal.separator) }, LinearLayout.LayoutParams(-1, maxOf(1, activity.dp(1) / 2)).apply {
+            topMargin = activity.dp(6)
+            bottomMargin = activity.dp(6)
+        })
+        return this
+    }
+
+    fun item(label: String, ticked: Boolean = false, run: () -> Unit): Dropdown {
+        val p = activity.pal
+        body.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = activity.dp(44)
+            setPadding(activity.dp(16), activity.dp(8), activity.dp(14), activity.dp(8))
+            background = activity.pressable(null, 0f)
+            contentDescription = if (ticked) "$label, dipilih" else label
+            addView(activity.text(label, Type.Body, if (ticked) p.tint else p.label, 1), LinearLayout.LayoutParams(0, -2, 1f))
+            if (ticked) addView(ImageView(activity).apply { setImageDrawable(Icon(Glyph.Check, p.tint, 2.4f)) }, LinearLayout.LayoutParams(activity.dp(18), activity.dp(18)).apply { marginStart = activity.dp(12) })
+            setOnClickListener {
+                dismiss()
+                run()
+            }
+        })
+        return this
+    }
+
+    fun show(anchor: View) {
+        // An activity that is going away cannot own a window.
+        if (activity.isFinishing || activity.isDestroyed) return
+        close()
+        val p = activity.pal
+        val width = minOf(activity.dp(264), activity.resources.displayMetrics.widthPixels - activity.dp(24))
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            background = rounded(p.sheetField, activity.dpf(14f))
+            clipToOutline = true
+            addView(body)
+        }
+        body.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val w = android.widget.PopupWindow(scroll, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        w.setBackgroundDrawable(rounded(p.sheetField, activity.dpf(14f), p.glassStroke, activity.dp(1)))
+        w.elevation = activity.dpf(12f)
+        w.isOutsideTouchable = true
+        // A long menu (many groups) scrolls inside the room there is below the control.
+        val room = w.getMaxAvailableHeight(anchor)
+        if (room > 0 && body.measuredHeight > room) w.height = room
+        w.setOnDismissListener { if (current === this) current = null }
+        try {
+            w.showAsDropDown(anchor, 0, activity.dp(4), Gravity.END)
+        } catch (_: WindowManager.BadTokenException) {
+            return
+        }
+        popup = w
+        current = this
+    }
+
+    fun dismiss() {
+        try {
+            popup?.dismiss()
+        } catch (_: IllegalArgumentException) {
+            // The window is already gone.
+        }
+        popup = null
+        if (current === this) current = null
+    }
+
+    companion object {
+        /** The menu that is open now, if any. */
+        var current: Dropdown? = null
+            private set
+
+        fun close() {
+            current?.dismiss()
+        }
+    }
+}
+
 class Choice(val label: String, val destructive: Boolean = false, val run: () -> Unit)
 
 /** iOS-style action sheet: a grouped card of choices plus Cancel. */
@@ -602,5 +701,17 @@ fun maskProxy(p: String): String {
     if (p.isBlank()) return "Tanpa proxy"
     val at = p.lastIndexOf('@')
     val scheme = p.indexOf("://")
-    return if (at > 0 && scheme > 0 && scheme < at) p.substring(0, scheme + 3) + p.substring(at + 1) else p
+    if (at > 0) return (if (scheme in 1 until at) p.substring(0, scheme + 3) else "") + p.substring(at + 1)
+    // host:port:user:password, as proxy sellers list them. Text restored from a backup can still be in this form.
+    val body = if (scheme > 0) p.substring(scheme + 3) else p
+    val parts = body.split(':')
+    return if (parts.size >= 4 && !body.startsWith("[")) p.substring(0, p.length - body.length) + parts[0] + ":" + parts[1] else p
+}
+
+/**
+ * Text for the clipboard that holds a secret (cookies, a crash report). The mark keeps Android 13
+ * and later from showing it in the clipboard preview and keyboards from offering it as a suggestion.
+ */
+fun secretClip(label: String, text: String): android.content.ClipData = android.content.ClipData.newPlainText(label, text).apply {
+    description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
 }

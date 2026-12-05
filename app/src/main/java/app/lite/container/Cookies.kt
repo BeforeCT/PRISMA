@@ -256,6 +256,7 @@ interface CookieSource {
 object CookieSources {
     @Volatile
     var open: (Context, Long) -> CookieSource? = { ctx, pid ->
+        Storage.settle()
         val ok = try {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         } catch (_: RuntimeException) {
@@ -389,7 +390,13 @@ class CookieStore(
     override fun applyPending() {
         val jar = db.jar(pid) ?: return
         if (!jar.second) return
-        setAll(CookieText.fromJson(jar.first))
+        val cookies = try {
+            CookieText.fromJson(jar.first)
+        } catch (_: org.json.JSONException) {
+            // Text from a restored database that is not a cookie list. The profile opens without it.
+            emptyList()
+        }
+        setAll(cookies)
         db.setJar(pid, jar.first, false)
     }
 

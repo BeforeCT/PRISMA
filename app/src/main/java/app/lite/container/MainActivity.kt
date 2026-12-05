@@ -34,12 +34,15 @@ class MainActivity : Activity() {
     private var filter = ""
     /** Order, narrowing and group of the list. The order is remembered between starts. */
     private var show = Show()
-    private lateinit var sortChip: TextView
-    private lateinit var onlyChip: TextView
-    private lateinit var groupChip: TextView
+    private lateinit var sortButton: ImageView
+    private lateinit var filterButton: ImageView
+    /** What the list is narrowed to, each with a cross to undo it. Hidden while nothing is. */
+    private lateinit var pills: LinearLayout
+    private lateinit var pillRow: View
     /** The proxy check that is under way, if any. */
     private var checking: ProxyCheck.Run? = null
     private var pendingPassword = ""
+    private var lastEmptied = 0L
     /** The profile being exported on its own while the file picker is open. */
     private var pendingProfile = 0L
     private var autoSheet: Sheet? = null
@@ -171,6 +174,7 @@ class MainActivity : Activity() {
         header = Header(this, "Profil")
         header.actions.addView(iconButton(Glyph.Check, description = "Pilih banyak") { if (picking) stopPicking() else startPicking(null) })
         header.actions.addView(iconButton(Glyph.Plus, description = "Profil baru") { edit(null) })
+        header.actions.addView(iconButton(Glyph.More, description = "Lainnya") { moreMenu(it) })
         // The password typed for an export is needed again when the file picker returns, even if
         // Android closed this screen in between. Without it the backup would be written unencrypted.
         pendingPassword = state?.getString(STATE_PASSWORD).orEmpty()
@@ -206,9 +210,16 @@ class MainActivity : Activity() {
             barItem(Glyph.Shield, "Cek proxy") { askCheck() },
         )
         show = Show(sort = Show.Sort.values().firstOrNull { it.name == getSharedPreferences(PREFS, MODE_PRIVATE).getString("sort", null) } ?: Show.Sort.Created)
-        sortChip = chip { sortMenu() }
-        onlyChip = chip { onlyMenu() }
-        groupChip = chip { groupMenu() }
+        sortButton = iconButton(Glyph.Sort, pal.label2, "Urutkan") { sortMenu(it) }
+        filterButton = iconButton(Glyph.Filter, pal.label2, "Saring") { filterMenu(it) }
+        pills = LinearLayout(this)
+        pillRow = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(16), 0, dp(16), dp(6))
+            visibility = View.GONE
+            addView(pills)
+        }
         pickBar = glassBar(
             barItem(Glyph.List, "Pilih semua") { pickAll() },
             barItem(Glyph.More, "Aksi") { pickedMenu() },
@@ -220,20 +231,18 @@ class MainActivity : Activity() {
             // Takes the initial focus so the search field does not open the keyboard.
             isFocusableInTouchMode = true
             addView(header)
-            addView(searchField("Cari nama atau proxy") {
-                filter = it
-                reload()
-            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(4), dp(16), dp(6)) })
-            addView(HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                clipToPadding = false
-                setPadding(dp(16), dp(2), dp(16), dp(4))
-                addView(LinearLayout(context).apply {
-                    addView(sortChip)
-                    addView(onlyChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-                    addView(groupChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-                })
+            // Search, with the order and the narrowing of the list beside it.
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(4), dp(6), dp(6))
+                addView(searchField("Cari nama atau proxy") {
+                    filter = it
+                    reload()
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(sortButton)
+                addView(filterButton)
             })
+            addView(pillRow)
             addView(FrameLayout(context).apply {
                 addView(list, FrameLayout.LayoutParams(-1, -1))
                 addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -250,7 +259,7 @@ class MainActivity : Activity() {
             Sheet(this, "Aplikasi sempat tertutup sendiri", "Ada laporan galat dari sesi sebelumnya. Salin dan kirim ke pengembang supaya penyebabnya bisa diperbaiki. Laporan hanya disimpan di ponsel ini; baca dulu isinya sebelum dikirim.")
                 .action("Salin laporan") {
                     (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("Prisma", report))
+                        .setPrimaryClip(secretClip("Prisma", report))
                     toast("Laporan disalin")
                 }.cancel("Tutup").show()
         }
@@ -260,8 +269,15 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         reload()
+        // A profile deleted while WebView still had it loaded is tried again now and then; the app can stay alive for days.
+        if (android.os.SystemClock.elapsedRealtime() - lastEmptied > 60_000) emptyTrash()
         // Phones that never run background jobs still get their backup when the app is opened.
         AutoBackup.kick(this)
+    }
+
+    override fun onPause() {
+        Dropdown.close()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -288,7 +304,7 @@ class MainActivity : Activity() {
         // The group being shown may have been deleted, or replaced by a restore.
         val group = if (show.group > 0) db.group(show.group) else null
         if (show.group > 0 && group == null) show = show.copy(group = Show.ALL)
-        paintChips(group)
+        paintFilters(group)
         adapter.changeCursor(db.query(filter, show))
         val total = db.count()
         header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"
@@ -363,52 +379,121 @@ class MainActivity : Activity() {
 
     // ---- order, narrowing and groups ------------------------------------------------------------
 
-    private fun chip(onClick: () -> Unit) = text("", Type.Footnote, pal.label, 1).apply {
-        setPadding(dp(12), dp(7), dp(12), dp(7))
-        setOnClickListener { onClick() }
-    }
-
-    /** The three chips say what the list is showing; one that is not at its usual setting is tinted. */
-    private fun paintChips(group: Group?) {
-        fun paint(v: TextView, label: String, active: Boolean) {
-            v.text = label
-            v.contentDescription = label
-            v.setTextColor(if (active) pal.tint else pal.label)
-            v.background = pressable(rounded(if (active) pal.tint and 0x00FFFFFF or 0x26000000 else pal.fill, dpf(15f)), dpf(15f))
+    /** The two buttons are tinted while the list is not in its usual order or is narrowed, and each narrowing gets a pill that undoes it. */
+    private fun paintFilters(group: Group?) {
+        val narrowed = show.only != Show.Only.All || show.group != Show.ALL
+        sortButton.setImageDrawable(Icon(Glyph.Sort, if (show.sort != Show.Sort.Created) pal.tint else pal.label2))
+        filterButton.setImageDrawable(Icon(Glyph.Filter, if (narrowed) pal.tint else pal.label2))
+        pills.removeAllViews()
+        fun pill(label: String, undo: () -> Unit) {
+            pills.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(6), dp(9), dp(6))
+                background = pressable(rounded(pal.tint and 0x00FFFFFF or 0x26000000, dpf(15f)), dpf(15f))
+                contentDescription = "Hapus saringan: $label"
+                addView(text(label, Type.Footnote, pal.tint, 1))
+                addView(ImageView(context).apply { setImageDrawable(Icon(Glyph.Close, pal.tint, 2.6f)) }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) })
+                setOnClickListener { undo() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         }
-        paint(sortChip, "Urut: ${show.sort.label}", show.sort != Show.Sort.Created)
-        paint(onlyChip, if (show.only == Show.Only.All) "Tampil: Semua" else show.only.label, show.only != Show.Only.All)
-        paint(groupChip, when (show.group) { Show.ALL -> "Grup: Semua"; 0L -> "Tanpa grup"; else -> "Grup: ${group?.name.orEmpty()}" }, show.group != Show.ALL)
+        if (show.only != Show.Only.All) pill(show.only.label) {
+            show = show.copy(only = Show.Only.All)
+            reload()
+        }
+        if (show.group != Show.ALL) pill(if (show.group == 0L) "Tanpa grup" else "Grup: ${group?.name.orEmpty()}") {
+            show = show.copy(group = Show.ALL)
+            reload()
+        }
+        pillRow.visibility = if (narrowed) View.VISIBLE else View.GONE
     }
 
-    private fun ticked(on: Boolean, label: String) = if (on) "✓ $label" else label
-
-    private fun sortMenu() = actionSheet("Urutkan", null, Show.Sort.values().map { s ->
-        Choice(ticked(s == show.sort, s.label)) {
+    private fun sortMenu(anchor: View) {
+        val menu = Dropdown(this)
+        for (s in Show.Sort.values()) menu.item(s.label, s == show.sort) {
             show = show.copy(sort = s)
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("sort", s.name).apply()
             reload()
         }
-    })
+        menu.show(anchor)
+    }
 
-    private fun onlyMenu() = actionSheet("Tampilkan", null, Show.Only.values().map { o ->
-        Choice(ticked(o == show.only, o.label)) {
+    private fun filterMenu(anchor: View) {
+        val menu = Dropdown(this).header("Tampilkan")
+        for (o in Show.Only.values()) menu.item(o.label, o == show.only) {
             show = show.copy(only = o)
             reload()
         }
-    })
+        menu.divider().header("Grup")
+        menu.item("Semua grup", show.group == Show.ALL) { show = show.copy(group = Show.ALL); reload() }
+        for (g in db.groups()) menu.item("${g.name} (${g.size})", show.group == g.id) { show = show.copy(group = g.id); reload() }
+        menu.item("Tanpa grup", show.group == 0L) { show = show.copy(group = 0); reload() }
+        menu.divider().item("Kelola grup…") { manageGroups() }
+        menu.show(anchor)
+    }
 
-    private fun groupMenu() {
-        val groups = db.groups()
+    private fun manageGroups() {
         val choices = ArrayList<Choice>()
-        choices.add(Choice(ticked(show.group == Show.ALL, "Semua grup")) { show = show.copy(group = Show.ALL); reload() })
-        for (g in groups) choices.add(Choice(ticked(show.group == g.id, "${g.name} (${g.size})")) { show = show.copy(group = g.id); reload() })
-        choices.add(Choice(ticked(show.group == 0L, "Tanpa grup")) { show = show.copy(group = 0); reload() })
         choices.add(Choice("Grup baru…") { editGroup(null) { reload() } })
-        if (groups.isNotEmpty()) choices.add(Choice("Ubah atau hapus grup…") {
-            actionSheet("Ubah grup", null, db.groups().map { g -> Choice(g.name) { editGroup(g) { reload() } } })
-        })
-        actionSheet("Grup", "Profil dimasukkan ke grup lewat titik tiga di kanannya, atau lewat Pilih banyak.", choices)
+        for (g in db.groups()) choices.add(Choice("${g.name} (${g.size})") { editGroup(g) { reload() } })
+        actionSheet("Kelola grup", "Profil dimasukkan ke grup lewat titik tiga di kanannya, atau lewat Pilih banyak. Ketuk grup untuk mengubah nama, warna, atau menghapusnya.", choices)
+    }
+
+    private fun moreMenu(anchor: View) {
+        Dropdown(this)
+            .item("Penyimpanan") { storage() }
+            .item("Cadangan otomatis") { autoBackup() }
+            .item("Kelola grup…") { manageGroups() }
+            .show(anchor)
+    }
+
+    /** What the app keeps on the device, the ceiling on page caches, and a way to empty them now. */
+    private fun storage() {
+        fun row(label: String, bold: Boolean = false): Pair<View, TextView> {
+            val value = text("…", Type.Body, if (bold) pal.label else pal.label2, 1)
+            return LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                addView(text(label, Type.Body, pal.label, 1), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(value)
+            } to value
+        }
+        val rows = listOf(row("Data situs dan login"), row("Cache halaman"), row("Basis data profil"), row("Lainnya"), row("Total", bold = true))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.sheetField, dpf(14f))
+            rows.forEachIndexed { i, r ->
+                if (i > 0) addView(hairline())
+                addView(r.first)
+            }
+        }
+        val sheet = Sheet(this, "Penyimpanan")
+        sheet.add(card, 12)
+            .add(caption("Batas cache halaman"), 0)
+            .add(segmented(Storage.LIMITS.map { if (it == 0) "Tanpa batas" else if (it >= 1000) "${it / 1000} GB" else "$it MB" }, Storage.LIMITS.indexOf(Storage.limit(this))) {
+                Storage.setLimit(this, Storage.LIMITS[it])
+            }, 0)
+            .add(text("Tiap profil punya cache halaman sendiri. Kalau jumlah semuanya melewati batas, cache profil yang paling lama tidak dibuka dihapus saat aplikasi dibuka. Login, cookie, tab, dan data situs tidak pernah ikut terhapus; halamannya hanya diunduh lagi dari internet.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
+            })
+            .action("Bersihkan cache sekarang", filled = false) {
+                confirm("Bersihkan semua cache?", "Aplikasi akan dibuka ulang supaya tidak ada cache yang sedang dipakai. Login, cookie, tab, dan data situs tetap ada.", "Bersihkan dan buka ulang") {
+                    Storage.askClear(this)
+                    restart()
+                }
+            }
+            .cancel("Tutup").show()
+        thread {
+            val u = try {
+                Storage.usage(applicationContext)
+            } catch (_: Exception) {
+                null
+            }
+            ui.post {
+                if (!sheet.dialog.isShowing) return@post
+                val values = if (u == null) List(5) { "?" } else listOf(u.site, u.cache, u.database, u.other, u.total).map { Storage.size(it) }
+                rows.forEachIndexed { i, r -> r.second.text = values[i] }
+            }
+        }
     }
 
     /** Makes a group or changes one. [then] gets the group's id, or 0 after it was deleted. */
@@ -627,11 +712,18 @@ class MainActivity : Activity() {
      * this process cannot be deleted yet, so it stays queued until the next start.
      */
     private fun emptyTrash() {
+        lastEmptied = android.os.SystemClock.elapsedRealtime()
         val names = db.trash()
         if (names.isEmpty()) return
-        ui.post {
+        // Deleting a profile loads WebView, which must wait until the cache clean-up at the start is over.
+        Storage.afterTrim { ui.post { emptyStored(names) } }
+    }
+
+    private fun emptyStored(names: List<String>) {
+        if (isDestroyed) return
+        run {
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@post
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@run
                 // A profile that was never opened has nothing stored in WebView. After a mass delete
                 // that is nearly all of them, and they are struck off the queue in one go.
                 val stored = ProfileStore.getInstance().allProfileNames.toSet()
@@ -653,13 +745,29 @@ class MainActivity : Activity() {
                     ProfileStore.getInstance().deleteProfile(names[i])
                     db.untrash(names[i])
                 } catch (_: IllegalStateException) {
-                    // In use in this process; it stays queued until the next start.
+                    // In use in this process; it stays queued until the next start. What it holds is
+                    // emptied now, so that a backup written before then does not carry it.
+                    scrub(names[i])
+                } catch (_: IllegalArgumentException) {
+                    // A name WebView does not accept can never be deleted. It must not hold up the rest.
+                    db.untrash(names[i])
                 }
             }
         } catch (_: RuntimeException) {
             return
         }
         if (end < names.size) ui.post { deleteStored(names, end) }
+    }
+
+    /** Empties the cookies and site data of a deleted profile that WebView still has loaded. */
+    private fun scrub(name: String) {
+        try {
+            val p = ProfileStore.getInstance().getProfile(name) ?: return
+            p.cookieManager.removeAllCookies(null)
+            p.webStorage.deleteAllData()
+        } catch (_: RuntimeException) {
+            // WebView is being updated; the data goes at the next start.
+        }
     }
 
     private fun rowMenu(id: Long) {
@@ -705,7 +813,7 @@ class MainActivity : Activity() {
         val proxy = field("socks5://user:pass@host:port", p?.proxy ?: "")
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
-        val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", p?.tzOn ?: false)
+        val (tzRow, tzOn) = toggleRow("Zona waktu ikut IP", p?.tzOn ?: false)
         val (fpRow, fpOn) = toggleRow("Sidik jari acak", p?.fpOn ?: false)
         // The zone found by "Tes proxy" in this sheet, stored with the profile when it is saved.
         var testedZone = ""
@@ -742,7 +850,7 @@ class MainActivity : Activity() {
                 }
             })
             .add(tzRow)
-            .add(text("Situs melihat jam di lokasi proxy, bukan jam ponsel. Zonanya dibaca dari proxy saat profil dibuka. Tidak berlaku kalau proxy dimatikan.", Type.Footnote, pal.label2).apply {
+            .add(text("Situs melihat jam di lokasi IP yang dipakai profil ini, bukan jam ponsel: IP proxy, atau IP VPN kalau profil tanpa proxy. Lokasinya dibaca setiap profil dibuka.", Type.Footnote, pal.label2).apply {
                 setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
             })
             .add(caption("Sidik jari"), 0).add(fpRow, 0)
@@ -786,7 +894,7 @@ class MainActivity : Activity() {
         val count = field("Sama dengan jumlah proxy").apply { inputType = InputType.TYPE_CLASS_NUMBER }
         val lines = field("Satu proxy per baris\nKosongkan untuk profil tanpa proxy", "", multiline = true).apply { minLines = 4 }
         val home = field(Db.DEFAULT_HOME.removePrefix("https://"))
-        val (tzRow, tzOn) = toggleRow("Zona waktu ikut proxy", false)
+        val (tzRow, tzOn) = toggleRow("Zona waktu ikut IP", false)
         val (fpRow, fpOn) = toggleRow("Sidik jari acak", false)
         val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
         fun note(s: String) = text(s, Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
@@ -796,7 +904,7 @@ class MainActivity : Activity() {
             .add(caption("Daftar proxy"), 0).add(lines, 0)
             .add(note("Tanpa proxy: kosongkan daftar dan isi jumlah. Kalau profil lebih banyak dari proxy, proxy dipakai bergiliran."))
             .add(tzRow)
-            .add(note("Situs melihat jam di lokasi proxy, bukan jam ponsel."))
+            .add(note("Situs melihat jam di lokasi IP profil (proxy, atau VPN kalau tanpa proxy), bukan jam ponsel."))
             .add(fpRow)
             .add(note("Tiap profil mendapat sidik jari canvas, WebGL, dan audio sendiri."))
             .add(caption("Halaman awal"), 0).add(home, 0)
@@ -814,7 +922,7 @@ class MainActivity : Activity() {
                 try {
                     for ((name, proxy) in plan.profiles) {
                         val made = db.insert(name, proxy, home = start)
-                        if (tzOn.isOn && proxy.isNotEmpty()) db.setTzOn(made, true)
+                        if (tzOn.isOn) db.setTzOn(made, true)
                         if (fpOn.isOn) db.setFpOn(made, true)
                     }
                     sql.setTransactionSuccessful()
@@ -951,8 +1059,11 @@ class MainActivity : Activity() {
         if (res != RESULT_OK || uri == null) return
         when (req) {
             REQ_EXPORT -> runJob("Mengekspor") { progress ->
+                // The password is kept no longer than the one export it was typed for.
+                val password = pendingPassword
+                pendingPassword = ""
                 val s = try {
-                    contentResolver.openOutputStream(uri, "wt")!!.use { Backup.export(this, it, pendingPassword, progress) }
+                    contentResolver.openOutputStream(uri, "wt")!!.use { Backup.export(this, it, password, progress) }
                 } catch (e: Exception) {
                     // Half a backup looks like a backup. Remove it so it is never relied on.
                     try {
@@ -968,8 +1079,10 @@ class MainActivity : Activity() {
             REQ_EXPORT_ONE -> {
                 val id = pendingProfile
                 runJob("Mengekspor") { _ ->
+                    val password = pendingPassword
+                    pendingPassword = ""
                     val s = try {
-                        contentResolver.openOutputStream(uri, "wt")!!.use { Backup.exportProfile(this, id, it, pendingPassword) }
+                        contentResolver.openOutputStream(uri, "wt")!!.use { Backup.exportProfile(this, id, it, password) }
                     } catch (e: Exception) {
                         try {
                             android.provider.DocumentsContract.deleteDocument(contentResolver, uri)
@@ -1019,13 +1132,16 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 ui.post { notice("Gagal", e.message ?: e.javaClass.simpleName) }
                 return@thread
+            } catch (_: OutOfMemoryError) {
+                ui.post { notice("Gagal", "Memori perangkat tidak cukup untuk file ini.") }
+                return@thread
             }
             ui.post {
                 if (kind == Backup.Kind.JSON_ONLY) {
                     importMerge(uri, password)
                 } else actionSheet(
                     "Impor cadangan",
-                    "“Pulihkan semuanya” mengganti seluruh profil di perangkat ini dengan isi cadangan, lengkap dengan sesi login. “Tambahkan” hanya membawa cookie.",
+                    "“Pulihkan semuanya” mengganti seluruh profil di perangkat ini dengan isi cadangan, lengkap dengan sesi login. “Tambahkan” hanya membawa cookie.\n\nPulihkan semuanya hanya dari cadangan buatan Anda sendiri: isi berkasnya menjadi data aplikasi apa adanya.",
                     listOf(
                         Choice("Pulihkan semuanya", destructive = db.count() > 0) {
                             if (db.count() == 0L) restoreAll(uri, password)
@@ -1055,7 +1171,7 @@ class MainActivity : Activity() {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         if (launch != null) startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         finishAffinity()
-        Runtime.getRuntime().exit(0)
+        endProcess()
     }
 
     private fun runJob(label: String, onDone: (Boolean) -> Unit = {}, job: ((String) -> Unit) -> Pair<String, String>) {
@@ -1096,6 +1212,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** Ends the app's process. Replaced where the process is not the app's own to end (host tests). */
+        internal var endProcess: () -> Unit = { Runtime.getRuntime().exit(0) }
         private const val PREFS = "list"
         private const val REQ_EXPORT = 10
         private const val REQ_IMPORT = 11

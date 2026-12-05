@@ -8,13 +8,16 @@
   // WebView does not run this script in blank frames a page creates, and a page
   // can read the untouched values from there. So the script also applies itself
   // to every same-origin frame, at the moment the frame is put into the page.
-  // Not covered: web workers, and a page written to detect this kind of change.
+  // Not covered: web workers, frames in a shadow tree written in the page's markup
+  // (<template shadowrootmode>), and a page written to detect this kind of change.
   // Checked by tools/guard_test.js and tools/tz_shim_test.js.
   'use strict';
   try {
     if (typeof CFG === 'string') CFG = JSON.parse(CFG);
     var SELF = globalThis, KEY = 'prisma:' + CFG.key, TZ = CFG.tz || '';
     var CFG_JSON = JSON.stringify(CFG);
+    // Kept from before any page script ran, to tell the browser's own functions from a page's.
+    var NATIVE = Function.prototype.toString, APPLY = Reflect.apply;
     if (TZ) {
       try {
         new Intl.DateTimeFormat('en-US', { timeZone: TZ });
@@ -37,13 +40,37 @@
       }
     };
 
+    /**
+     * Whether the built-in functions this script uses are still the browser's own in window w.
+     * In a frame the page reached first they may have been replaced, and running the script
+     * there would hand its settings (the key, the noise seed) to the page.
+     */
+    var pristine = function (w) {
+      try {
+        var F = w.Function.prototype, O = w.Object;
+        var used = [
+          [w.eval, 'eval'], [w.JSON.parse, 'parse'], [w.JSON.stringify, 'stringify'], [F.toString, 'toString'], [F.call, 'call'], [F.apply, 'apply'],
+          [w.Reflect.apply, 'apply'], [O.defineProperty, 'defineProperty'], [O.getOwnPropertyDescriptor, 'getOwnPropertyDescriptor'], [O.keys, 'keys'],
+          [w.String.prototype.charCodeAt, 'charCodeAt'], [w.Math.imul, 'imul'], [w.Math.floor, 'floor'], [w.Array.prototype.forEach, 'forEach'],
+          [w.WeakMap, 'WeakMap'], [w.Int32Array, 'Int32Array'], [w.Intl.DateTimeFormat, 'DateTimeFormat'],
+        ];
+        for (var i = 0; i < used.length; i++) {
+          if (APPLY(NATIVE, used[i][0], []) !== 'function ' + used[i][1] + '() { [native code] }') return false;
+        }
+        return true;
+      } catch (e) {
+        return false;
+      }
+    };
+
     /** Applies everything to window w: this one, or a same-origin frame. */
     var install = function (w) {
       try {
         if (!w || applied(w)) return;
-        if (w !== SELF && SRC) {
+        if (w !== SELF && SRC && pristine(w)) {
           // Run inside the frame itself, so that what it sees is made of its own objects.
-          // A page that forbids eval gets the same result built from this window instead.
+          // A page that forbids eval, or a frame the page has already changed, gets the same
+          // result built from this window instead.
           try {
             var f = (0, w.eval)(SRC);
             if (typeof f === 'function') f(CFG_JSON);
@@ -135,6 +162,20 @@
       var tagOf = Object.getOwnPropertyDescriptor(E, 'tagName');
       var tag = function (el) { try { return tagOf && tagOf.get ? tagOf.get.call(el) : el.tagName; } catch (e) { return ''; } };
       var qsa = E.querySelectorAll, qsaFragment = w.DocumentFragment && w.DocumentFragment.prototype.querySelectorAll;
+      // Element -> its shadow tree, once the page has made one. A selector does not look into
+      // shadow trees, so frames inside them are found through this.
+      var hosts = null;
+      var shadowed = function (n, query, out) {
+        var own = hosts.get(n);
+        if (own) collect(own, out);
+        if (!n.firstElementChild) return;
+        var all = query.call(n, '*');
+        if (all.length > 4000) return;
+        for (var i = 0; i < all.length; i++) {
+          var root = hosts.get(all[i]);
+          if (root) collect(root, out);
+        }
+      };
       var patch = function (el) {
         try {
           var get = windowOf[tag(el)];
@@ -149,8 +190,10 @@
           if (type === 1) {
             if (FRAME[tag(n)]) out.push(n);
             if (n.firstElementChild) list = qsa.call(n, SEL);
+            if (hosts) shadowed(n, qsa, out);
           } else if (type === 11 && qsaFragment) {
             list = qsaFragment.call(n, SEL);
+            if (hosts) shadowed(n, qsaFragment, out);
           }
           if (list) for (var i = 0; i < list.length; i++) out.push(list[i]);
         } catch (e) {}
@@ -192,6 +235,31 @@
       [E, w.Document && w.Document.prototype, w.DocumentFragment && w.DocumentFragment.prototype, w.CharacterData && w.CharacterData.prototype].forEach(function (proto) {
         if (proto) many.forEach(function (name) { mk.method(proto, name, inserting); });
       });
+      // A text selection can place nodes too.
+      if (w.Range) ['insertNode', 'surroundContents'].forEach(function (name) { mk.method(w.Range.prototype, name, inserting); });
+      /** Frames that arrive in `node` by a way not replaced above (the parser) are seen here, a moment later. */
+      var watch = function (node) {
+        try {
+          if (!w.MutationObserver) return;
+          new w.MutationObserver(function (records) {
+            for (var i = 0; i < records.length; i++) {
+              var added = records[i].addedNodes;
+              for (var j = 0; j < added.length; j++) scan(added[j]);
+            }
+          }).observe(node, { childList: true, subtree: true });
+        } catch (e) {}
+      };
+      mk.method(E, 'attachShadow', function (orig) {
+        return function () {
+          var root = orig.apply(this, arguments);
+          try {
+            if (!hosts) hosts = new WeakMap();
+            hosts.set(this, root);
+            watch(root);
+          } catch (e) {}
+          return root;
+        };
+      });
       // Markup given as text.
       var parsing = function (where) {
         return function (orig) {
@@ -226,12 +294,7 @@
       // Frames written in the page's own markup arrive through the parser.
       try {
         if (w.MutationObserver && w.document) {
-          new w.MutationObserver(function (records) {
-            for (var i = 0; i < records.length; i++) {
-              var added = records[i].addedNodes;
-              for (var j = 0; j < added.length; j++) scan(added[j]);
-            }
-          }).observe(w.document, { childList: true, subtree: true });
+          watch(w.document);
           scan(w.document.documentElement);
         }
       } catch (e) {}

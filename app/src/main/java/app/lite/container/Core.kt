@@ -16,6 +16,8 @@ object Core {
 
     /** "OK\nms\ncanonical\njson" or "ERR\nmessage". Blocks; call off the main thread. */
     @JvmStatic external fun check(proxy: String, timeoutMs: Int): String
+    /** Like [start], listening on loopback address [host] (127.x.y.z) instead of 127.0.0.1. */
+    @JvmStatic external fun startOn(proxy: String, host: String): Int
 }
 
 /**
@@ -28,8 +30,35 @@ object Native {
     /** Returned by [start] when the library is missing. */
     const val NO_LIBRARY = -2
 
+    /**
+     * The address of this device the forwarders of this run listen on. Any app on the phone can
+     * connect to a loopback port, and one that found a forwarder could send its own traffic through
+     * the user's proxy. A random address out of 127.0.0.0/8 cannot be found by scanning ports.
+     */
+    val host: String by lazy {
+        val rnd = java.security.SecureRandom()
+        var picked = "127.0.0.1"
+        for (attempt in 0 until 4) {
+            val h = "127.${1 + rnd.nextInt(254)}.${rnd.nextInt(256)}.${1 + rnd.nextInt(254)}"
+            try {
+                java.net.ServerSocket(0, 1, java.net.InetAddress.getByAddress(h.split('.').map { it.toInt().toByte() }.toByteArray())).close()
+                picked = h
+                break
+            } catch (_: java.io.IOException) {
+                // A system that only answers on 127.0.0.1.
+            }
+        }
+        picked
+    }
+
+    /**
+     * Starts the forwarder of a profile and returns its port on [host]. Text that means "no proxy"
+     * ("direct", "none") is refused: a forwarder without a proxy behind it would send the profile's
+     * traffic straight out while the profile is shown as proxied.
+     */
     fun start(proxy: String): Int = try {
-        Core.start(proxy)
+        val canon = Core.normalize(proxy)
+        if (canon.isEmpty() || canon.startsWith("ERR ")) -1 else Core.startOn(proxy, host)
     } catch (_: LinkageError) {
         NO_LIBRARY
     }

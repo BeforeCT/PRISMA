@@ -303,8 +303,9 @@ class DownloadTest {
         bridge.end("guess", "")
         assertEquals(0, saved.size)
 
-        val (token, d) = Downloads.expect(1, "unduhan")
-        bridge.begin(token, "text/plain", payload.size.toString(), "proxies.txt")
+        // The name is the one the user was asked about; one the page sends afterwards is not used.
+        val (token, d) = Downloads.expect(1, "proxies.txt")
+        bridge.begin(token, "text/plain", payload.size.toString(), "Pembaruan.apk")
         bridge.chunk("guess", piece(0, 10))
         var at = 0
         while (at < payload.size) {
@@ -341,6 +342,15 @@ class DownloadTest {
         bridge.chunk(t3, piece(0, 10))
         assertEquals(0, saved[2].bytes.size())
 
+        // A page that sends more than the size it stated is cut off, and the file is dropped.
+        val (t4, d4) = Downloads.expect(1, "kecil.bin")
+        bridge.begin(t4, "", "4", "")
+        bridge.chunk(t4, piece(0, 4))
+        assertEquals(Download.State.Running, d4.state)
+        bridge.chunk(t4, piece(4, 5))
+        assertEquals(Download.State.Failed, d4.state)
+        assertTrue(saved[3].dropped)
+        assertTrue(Downloads.blobNameScript("blob:x\"+alert(1)+\"").contains("\\\"+alert(1)+\\\""))
         // The script handed to the page carries the link and token as quoted strings.
         val js = Downloads.blobScript("blob:https://a.example/1\"+alert(1)+\"", token)
         assertTrue(js, js.contains("\\\"+alert(1)+\\\""))

@@ -89,6 +89,8 @@ class BrowserActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         open.incrementAndGet()
+        // A cache that is about to be used must not be in the middle of being deleted.
+        Storage.settle()
         styleWindow()
         db = Db.get(this)
         val p = db.profile(intent.getLongExtra("id", -1))
@@ -116,7 +118,7 @@ class BrowserActivity : Activity() {
         owner = this
         val direct = Executor { it.run() }
         if (profile.activeProxy.isBlank()) {
-            ProxyController.getInstance().clearProxyOverride(direct) { startWeb() }
+            ProxyController.getInstance().clearProxyOverride(direct) { findZone { startWeb() } }
         } else {
             port = Native.start(profile.activeProxy)
             if (port == Native.NO_LIBRARY) {
@@ -127,7 +129,8 @@ class BrowserActivity : Activity() {
                 fail("Proxy tidak valid", "Edit profil ini dan periksa alamat proxynya.")
                 return
             }
-            val cfg = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$port").build()
+            // Without removeImplicitRules, addresses of the phone itself and of the local network would skip the proxy.
+            val cfg = ProxyConfig.Builder().addProxyRule("http://${Native.host}:$port").removeImplicitRules().build()
             ProxyController.getInstance().setProxyOverride(cfg, direct) { findZone { startWeb() } }
         }
     }
@@ -273,11 +276,25 @@ class BrowserActivity : Activity() {
      * Settles which time zone pages of this profile are shown, then runs [then] on the main thread.
      * A zone already known is used at once and checked again in the background for the next time.
      * An unknown one is asked for through the proxy first, so that even the first page sees it.
+     * A profile without a proxy goes out through whatever the phone is on, a VPN for example,
+     * and that can be somewhere else every time: its zone is asked for on every open and never kept.
      */
     private fun findZone(then: () -> Unit) {
         val proxy = profile.activeProxy
-        if (!profile.tzOn || proxy.isBlank()) {
+        if (!profile.tzOn) {
             then()
+            return
+        }
+        if (proxy.isBlank()) {
+            kotlin.concurrent.thread {
+                val found = Web.zoneOf(Native.check("", ZONE_TIMEOUT_MS))
+                frame.post {
+                    if (destroyed) return@post
+                    zone = found
+                    if (found.isEmpty()) toast("Zona waktu jaringan tidak terbaca. Halaman memakai jam ponsel.")
+                    then()
+                }
+            }
             return
         }
         val known = Web.zone(profile.tz)
@@ -374,7 +391,8 @@ class BrowserActivity : Activity() {
         w.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // Remember every host so the cookie editor can enumerate its cookies.
-                request.url.host?.let { seenHosts.add(it.lowercase()) }
+                // A page can ask for any number of made-up host names; a session remembers only so many.
+                if (seenHosts.size < MAX_SEEN_HOSTS) request.url.host?.let { seenHosts.add(it.lowercase()) }
                 return null
             }
 
@@ -498,8 +516,21 @@ class BrowserActivity : Activity() {
         val w = tab.web ?: return
         val referer = w.url
         val ua = userAgent ?: w.settings.userAgentString
-        val name = Downloads.fileName(url, disposition, mime)
         val web = url.startsWith("http://") || url.startsWith("https://")
+        val guessed = Downloads.fileName(url, disposition, mime)
+        if (url.startsWith("blob:")) {
+            // The page may have named the file itself (<a download="...">). That name is asked for
+            // before the question is shown, so what the user agrees to is what gets saved.
+            w.evaluateJavascript(Downloads.blobNameScript(url)) { answer ->
+                val given = Downloads.clean((try { org.json.JSONTokener(answer ?: "").nextValue() } catch (_: org.json.JSONException) { null }) as? String ?: "")
+                confirmDownload(tab, url, ua, referer, disposition, mime, length, given.ifBlank { guessed }, web)
+            }
+        } else confirmDownload(tab, url, ua, referer, disposition, mime, length, guessed, web)
+    }
+
+    private fun confirmDownload(tab: Tab, url: String, ua: String?, referer: String?, disposition: String?, mime: String?, length: Long, name: String, web: Boolean) {
+        if (destroyed) return
+        val w = tab.web ?: return
         // A link that opened a tab only to download leaves that tab empty; close it.
         if (web && tabs.size > 1 && w.copyBackForwardList().size == 0) {
             val i = tabs.indexOf(tab)
@@ -1095,7 +1126,18 @@ class BrowserActivity : Activity() {
         if (port > 0) Native.stop(port)
         if (owner === this) {
             owner = null
-            if (port > 0) ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
+            // The route keeps pointing at the forwarder, now stopped, for a moment. A request the
+            // page fired while closing (a beacon, a keep-alive fetch) then fails there. Clearing
+            // the route at once could let it out directly, with the device's own address.
+            if (port > 0) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                // Unless another profile has taken the route over in the meantime.
+                if (owner == null) {
+                    try {
+                        ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
+                    } catch (_: RuntimeException) {
+                    }
+                }
+            }, ROUTE_LINGER_MS)
         }
     }
 
@@ -1112,6 +1154,9 @@ class BrowserActivity : Activity() {
         private const val REQ_FILE = 20
         /** How long opening a profile waits for the proxy to say where it is. */
         private const val ZONE_TIMEOUT_MS = 8000
+        private const val MAX_SEEN_HOSTS = 5000
+        /** How long the proxy route stays in place after a profile closes, see [teardown]. */
+        private const val ROUTE_LINGER_MS = 1500L
         /** Most tabs one profile may have open. */
         private const val MAX_TABS = 100
         /** Most rows a bookmark or download sheet builds. */

@@ -22,6 +22,12 @@ pub type Stream = Box<dyn Io>;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_HEAD: usize = 64 * 1024;
+/// How long a client may take to send its request head. Without a limit, sockets that
+/// send nothing would each hold a file descriptor of the app for as long as they liked.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most clients of one forwarder served at once. A browser keeps a few dozen connections
+/// to its proxy; far more than that is not the browser, and is turned away.
+const MAX_CLIENTS: usize = 512;
 
 fn err<T>(msg: impl Into<String>) -> io::Result<T> {
     Err(io::Error::new(io::ErrorKind::Other, msg.into()))
@@ -265,7 +271,7 @@ fn rewrite_head(head: &str, request_line: &str, extra: &str) -> String {
 }
 
 async fn reply(c: &mut TcpStream, status: &str, msg: &str) {
-    let body = format!("Prisma proxy error: {msg}\n");
+    let body = format!("Proxy error: {msg}\n");
     let r = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -277,6 +283,7 @@ async fn handle(mut c: TcpStream, up: Arc<Option<Upstream>>) -> io::Result<()> {
     c.set_nodelay(true).ok();
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
     let head_end = loop {
         if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break p + 4;
@@ -285,12 +292,27 @@ async fn handle(mut c: TcpStream, up: Arc<Option<Upstream>>) -> io::Result<()> {
             reply(&mut c, "431 Request Header Fields Too Large", "request head too large").await;
             return Ok(());
         }
-        let n = c.read(&mut tmp).await?;
+        let n = match tokio::time::timeout_at(deadline, c.read(&mut tmp)).await {
+            Ok(read) => read?,
+            Err(_) => return Ok(()),
+        };
         if n == 0 {
             return Ok(());
         }
         buf.extend_from_slice(&tmp[..n]);
     };
+    // A line break that is not CR LF reads as one line here and as two at the proxy,
+    // which is how a header gets smuggled past the filter below.
+    let raw = &buf[..head_end];
+    let lone = (0..raw.len()).any(|i| match raw[i] {
+        b'\r' => raw.get(i + 1) != Some(&b'\n'),
+        b'\n' => i == 0 || raw[i - 1] != b'\r',
+        _ => false,
+    });
+    if lone {
+        reply(&mut c, "400 Bad Request", "bad request head").await;
+        return Ok(());
+    }
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     let leftover = &buf[head_end..];
     let first = head.split("\r\n").next().unwrap_or("");
@@ -372,7 +394,8 @@ pub async fn serve(listener: TcpListener, up: Option<Upstream>) {
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
-                    Ok((c, _)) => {
+                    // Over the limit the socket is dropped, which closes it.
+                    Ok((c, _)) => if conns.len() < MAX_CLIENTS {
                         let up = up.clone();
                         conns.spawn(async move { let _ = handle(c, up).await; });
                     }
