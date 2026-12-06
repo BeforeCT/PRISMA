@@ -34,8 +34,7 @@ class MainActivity : Activity() {
     private var filter = ""
     /** Order, narrowing and group of the list. The order is remembered between starts. */
     private var show = Show()
-    private lateinit var sortButton: ImageView
-    private lateinit var filterButton: ImageView
+    private lateinit var viewButton: ImageView
     /** What the list is narrowed to, each with a cross to undo it. Hidden while nothing is. */
     private lateinit var pills: LinearLayout
     private lateinit var pillRow: View
@@ -173,8 +172,6 @@ class MainActivity : Activity() {
         adapter = ProfileAdapter(this)
         header = Header(this, "Profil")
         header.actions.addView(iconButton(Glyph.Check, description = "Pilih banyak") { if (picking) stopPicking() else startPicking(null) })
-        header.actions.addView(iconButton(Glyph.Plus, description = "Profil baru") { edit(null) })
-        header.actions.addView(iconButton(Glyph.More, description = "Lainnya") { moreMenu(it) })
         // The password typed for an export is needed again when the file picker returns, even if
         // Android closed this screen in between. Without it the backup would be written unencrypted.
         pendingPassword = state?.getString(STATE_PASSWORD).orEmpty()
@@ -197,7 +194,7 @@ class MainActivity : Activity() {
             setPadding(dp(40), 0, dp(40), dp(120))
             addView(ImageView(context).apply { setImageDrawable(Icon(Glyph.Grid, pal.label3, 1.5f)) }, LinearLayout.LayoutParams(dp(56), dp(56)))
             addView(text("Belum ada profil", Type.Title).apply { setPadding(0, dp(16), 0, dp(6)) })
-            addView(text("Ketuk + untuk membuat profil pertama, atau Massal untuk membuat banyak sekaligus.", Type.Callout, pal.label2).apply {
+            addView(text("Ketuk Baru untuk membuat profil pertama, atau Massal untuk membuat banyak sekaligus.", Type.Callout, pal.label2).apply {
                 gravity = Gravity.CENTER
                 setLineSpacing(dpf(3f), 1f)
             })
@@ -205,13 +202,11 @@ class MainActivity : Activity() {
         bar = glassBar(
             barItem(Glyph.Plus, "Baru") { edit(null) },
             barItem(Glyph.List, "Massal") { bulkAdd() },
-            barItem(Glyph.Upload, "Ekspor") { exportMenu() },
-            barItem(Glyph.Download, "Impor") { pickImport() },
             barItem(Glyph.Shield, "Cek proxy") { askCheck() },
+            barItem(Glyph.Gear, "Pengaturan") { settings() },
         )
         show = Show(sort = Show.Sort.values().firstOrNull { it.name == getSharedPreferences(PREFS, MODE_PRIVATE).getString("sort", null) } ?: Show.Sort.Created)
-        sortButton = iconButton(Glyph.Sort, pal.label2, "Urutkan") { sortMenu(it) }
-        filterButton = iconButton(Glyph.Filter, pal.label2, "Saring") { filterMenu(it) }
+        viewButton = iconButton(Glyph.Filter, pal.label2, "Urut dan saring") { viewMenu(it) }
         pills = LinearLayout(this)
         pillRow = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -239,8 +234,7 @@ class MainActivity : Activity() {
                     filter = it
                     reload()
                 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(sortButton)
-                addView(filterButton)
+                addView(viewButton)
             })
             addView(pillRow)
             addView(FrameLayout(context).apply {
@@ -382,8 +376,7 @@ class MainActivity : Activity() {
     /** The two buttons are tinted while the list is not in its usual order or is narrowed, and each narrowing gets a pill that undoes it. */
     private fun paintFilters(group: Group?) {
         val narrowed = show.only != Show.Only.All || show.group != Show.ALL
-        sortButton.setImageDrawable(Icon(Glyph.Sort, if (show.sort != Show.Sort.Created) pal.tint else pal.label2))
-        filterButton.setImageDrawable(Icon(Glyph.Filter, if (narrowed) pal.tint else pal.label2))
+        viewButton.setImageDrawable(Icon(Glyph.Filter, if (narrowed || show.sort != Show.Sort.Created) pal.tint else pal.label2))
         pills.removeAllViews()
         fun pill(label: String, undo: () -> Unit) {
             pills.addView(LinearLayout(this).apply {
@@ -407,18 +400,15 @@ class MainActivity : Activity() {
         pillRow.visibility = if (narrowed) View.VISIBLE else View.GONE
     }
 
-    private fun sortMenu(anchor: View) {
-        val menu = Dropdown(this)
+    /** One menu for how the list is ordered and what of it is shown. */
+    private fun viewMenu(anchor: View) {
+        val menu = Dropdown(this).header("Urutkan")
         for (s in Show.Sort.values()) menu.item(s.label, s == show.sort) {
             show = show.copy(sort = s)
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("sort", s.name).apply()
             reload()
         }
-        menu.show(anchor)
-    }
-
-    private fun filterMenu(anchor: View) {
-        val menu = Dropdown(this).header("Tampilkan")
+        menu.divider().header("Tampilkan")
         for (o in Show.Only.values()) menu.item(o.label, o == show.only) {
             show = show.copy(only = o)
             reload()
@@ -438,13 +428,14 @@ class MainActivity : Activity() {
         actionSheet("Kelola grup", "Profil dimasukkan ke grup lewat titik tiga di kanannya, atau lewat Pilih banyak. Ketuk grup untuk mengubah nama, warna, atau menghapusnya.", choices)
     }
 
-    private fun moreMenu(anchor: View) {
-        Dropdown(this)
-            .item("Penyimpanan") { storage() }
-            .item("Cadangan otomatis") { autoBackup() }
-            .item("Kelola grup…") { manageGroups() }
-            .show(anchor)
-    }
+    /** Everything that is not done to profiles day to day: backups, storage, groups. */
+    private fun settings() = actionSheet("Pengaturan", null, listOf(
+        Choice("Ekspor cadangan") { exportBackup() },
+        Choice("Impor cadangan") { pickImport() },
+        Choice("Cadangan otomatis") { autoBackup() },
+        Choice("Penyimpanan") { storage() },
+        Choice("Kelola grup") { manageGroups() },
+    ))
 
     /** What the app keeps on the device, the ceiling on page caches, and a way to empty them now. */
     private fun storage() {
@@ -955,11 +946,6 @@ class MainActivity : Activity() {
             .add(caption("Sandi"), 0).add(pw, 0)
             .action(action) { then(pw.text.toString()) }.cancel().show()
     }
-
-    private fun exportMenu() = actionSheet("Ekspor", null, listOf(
-        Choice("Ekspor sekarang") { exportBackup() },
-        Choice("Cadangan otomatis") { autoBackup() },
-    ))
 
     /** One profile as a file of its own, to hand an account to another phone or person. */
     private fun exportOne(id: Long) {

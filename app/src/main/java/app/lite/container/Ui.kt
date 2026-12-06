@@ -122,7 +122,7 @@ fun Context.caption(s: String) = text(s.uppercase(), Type.Caption, pal.label2).a
 
 /** Stroke icons drawn on a 24 x 24 grid, in the spirit of SF Symbols. */
 enum class Glyph {
-    Plus, Close, Back, Forward, Chevron, Search, More, Reload, Cookie, Globe, Shield, Grid, Download, Copy, List, Check, Upload, Star, Sort, Filter
+    Plus, Close, Back, Forward, Chevron, Search, More, Reload, Cookie, Globe, Shield, Grid, Download, Copy, List, Check, Upload, Star, Sort, Filter, Gear
 }
 
 class Icon(private val glyph: Glyph, color: Int, private val strokeUnits: Float = 1.9f, private val filled: Boolean = false) : Drawable() {
@@ -160,6 +160,15 @@ class Icon(private val glyph: Glyph, color: Int, private val strokeUnits: Float 
         path.rewind()
         when (glyph) {
             Glyph.Plus -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
+            Glyph.Gear -> {
+                path.addCircle(12f, 12f, 2.8f, Path.Direction.CW)
+                path.addCircle(12f, 12f, 6.4f, Path.Direction.CW)
+                for (k in 0 until 8) {
+                    val a = Math.PI * k / 4
+                    val (cos, sin) = Math.cos(a).toFloat() to Math.sin(a).toFloat()
+                    line(12f + 6.4f * cos, 12f + 6.4f * sin, 12f + 8.8f * cos, 12f + 8.8f * sin)
+                }
+            }
             Glyph.Close -> { line(6.5f, 6.5f, 17.5f, 17.5f); line(17.5f, 6.5f, 6.5f, 17.5f) }
             Glyph.Back -> line(14.5f, 5f, 7.5f, 12f, 14.5f, 19f)
             Glyph.Forward -> line(9.5f, 5f, 16.5f, 12f, 9.5f, 19f)

@@ -109,6 +109,10 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Perubahan 0.14.1
+
+Hanya tata letak layar daftar profil, atas permintaan pemilik. Bilah bawah menjadi empat tombol: Baru, Massal, Cek proxy, Pengaturan (`Glyph.Gear`). Ekspor, Impor, Cadangan otomatis, Penyimpanan, dan Kelola grup pindah ke lembar `MainActivity.settings()`. Kepala layar tinggal judul, jumlah profil, dan tombol pilih banyak; tombol "+" dan titik tiga di sana dihapus karena isinya sudah ada di bilah bawah. Lembar perantara "Ekspor" (Ekspor sekarang / Cadangan otomatis) dihapus. Dua ikon urut dan saring di samping kolom cari digabung menjadi satu tombol ("Urut dan saring") dengan satu menu `viewMenu` berisi bagian Urutkan, Tampilkan, dan Grup; menunya bergulir kalau lebih tinggi dari ruang di bawah tombol. Tidak ada perubahan perilaku, skema, atau format berkas. Uji yang mengetuk "Ekspor" di layar utama kini lewat "Pengaturan".
+
 ## Perubahan 0.14.0
 
 Tiga hal: daftar profil dirapikan, pemakaian penyimpanan dibatasi, dan temuan audit keamanan atas 0.13.0 (`sources/prisma-security-audit-0.13.md` di workspace, S-01 sampai S-25) diperbaiki. Skema basis data tetap 10.

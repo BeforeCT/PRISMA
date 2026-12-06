@@ -327,8 +327,8 @@ class StressTest {
         // behind the picker and recreates it from its saved state when the picker returns.
         val first = Robolectric.buildActivity(MainActivity::class.java).setup()
         idle()
-        tap(content(first.get()), "Ekspor")
-        tap(sheet(), "Ekspor sekarang")
+        tap(content(first.get()), "Pengaturan")
+        tap(sheet(), "Ekspor cadangan")
         all(sheet(), EditText::class.java).single().setText("rahasia")
         tap(sheet(), "Pilih lokasi simpan")
         val state = android.os.Bundle()
@@ -1230,7 +1230,7 @@ class StressTest {
         dialog()!!.dismiss()
 
         // Backup settings: the schedule cannot be switched on without a folder.
-        tap(content(second), "Ekspor")
+        tap(content(second), "Pengaturan")
         tap(sheet(), "Cadangan otomatis")
         assertTrue(texts(sheet()).contains("Belum dipilih"))
         all(sheet(), Toggle::class.java).single().performClick()
@@ -1240,7 +1240,7 @@ class StressTest {
         assertFalse(AutoBackup.settings(ctx).on)
         dialog()!!.dismiss()
         // A folder is picked: it is shown, remembered, and the switch works.
-        tap(content(second), "Ekspor")
+        tap(content(second), "Pengaturan")
         tap(sheet(), "Cadangan otomatis")
         all(sheet(), EditText::class.java).single().setText("kunci")
         tap(sheet(), "Tiap minggu")
@@ -1257,7 +1257,7 @@ class StressTest {
         assertEquals(listOf<Any>(7, "kunci"), listOf(saved.days, saved.password))
         assertEquals(1, (ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler).allPendingJobs.size)
         // The folder cannot be reached (here: no such provider). "Back up now" says so.
-        tap(content(second), "Ekspor")
+        tap(content(second), "Pengaturan")
         tap(sheet(), "Cadangan otomatis")
         tap(sheet(), "Cadangkan sekarang")
         assertTrue(waitFor("Gagal", "Cadangan tersimpan").contains("Gagal"))

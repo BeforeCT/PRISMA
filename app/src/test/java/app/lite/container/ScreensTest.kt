@@ -168,7 +168,7 @@ class ScreensTest {
     private fun renderAll(mode: String) {
         val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shot(content(main), "$mode-1-profiles")
-        byDescription(content(main), "Profil baru").performClick()
+        tapText(content(main), "Baru")
         shot(sheet(), "$mode-2-new-profile")
         ShadowDialog.getLatestDialog().dismiss()
         list(main).onItemLongClickListener!!.onItemLongClick(list(main), null, 0, 1L)
@@ -214,17 +214,17 @@ class ScreensTest {
             idle()
             return Dropdown.current!!.view.parent as View
         }
-        shot(open("Urutkan"), "$mode-12-sort-menu")
-        shot(open("Saring"), "$mode-13-filter-menu")
+        shot(open("Urut dan saring"), "$mode-12-view-menu")
         tapText(Dropdown.current!!.view, "Punya tab")
-        open("Saring")
+        open("Urut dan saring")
         tapText(Dropdown.current!!.view, "Toko (2)")
         shot(content(main), "$mode-14-profiles-narrowed")
         byDescription(content(main), "Hapus saringan: Punya tab").performClick()
         byDescription(content(main), "Hapus saringan: Grup: Toko").performClick()
         idle()
-        open("Lainnya")
-        tapText(Dropdown.current!!.view, "Penyimpanan")
+        tapText(content(main), "Pengaturan")
+        shot(sheet(), "$mode-16-settings")
+        tapText(sheet(), "Penyimpanan")
         var waited = 0
         while (texts(sheet()).contains("…") && waited++ < 500) {
             Thread.sleep(10)
@@ -240,17 +240,17 @@ class ScreensTest {
     fun narrowPhone() {
         val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shot(content(main), "narrow-1-profiles")
-        byDescription(content(main), "Saring").performClick()
+        byDescription(content(main), "Urut dan saring").performClick()
         idle()
         tapText(Dropdown.current!!.view, "Belum pernah dibuka")
-        byDescription(content(main), "Saring").performClick()
+        byDescription(content(main), "Urut dan saring").performClick()
         idle()
         shot(Dropdown.current!!.view.parent as View, "narrow-3-filter-menu")
         tapText(Dropdown.current!!.view, "Tanpa grup")
         shot(content(main), "narrow-2-narrowed")
         // Every control of the top row is on the screen, whole.
         val width = content(main).width
-        for (what in listOf("Pilih banyak", "Profil baru", "Lainnya", "Urutkan", "Saring")) {
+        for (what in listOf("Pilih banyak", "Urut dan saring")) {
             val v = byDescription(content(main), what)
             val at = IntArray(2).also { v.getLocationInWindow(it) }
             assertTrue("$what is cut off: ${at[0]}..${at[0] + v.width} of $width", at[0] >= 0 && at[0] + v.width <= width && v.width > 0)

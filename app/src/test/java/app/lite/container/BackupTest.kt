@@ -1724,26 +1724,26 @@ class BackupTest {
         fun menu() = Dropdown.current!!.view
         fun ticked() = Monkey.all(menu(), View::class.java).mapNotNull { it.contentDescription?.toString() }.filter { it.endsWith(", dipilih") }
         assertFalse("nothing is narrowed, so no pill is shown", Monkey.all(Monkey.content(screen.get()), View::class.java).any { it.contentDescription?.startsWith("Hapus saringan") == true })
-        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
-        assertEquals(Show.Sort.values().map { it.label }, Monkey.texts(menu()))
-        assertEquals(listOf("Dibuat (terlama dulu), dipilih"), ticked())
+        assertTrue(Monkey.texts(menu()).toString(), Monkey.texts(menu()).containsAll(listOf("URUTKAN") + Show.Sort.values().map { it.label } + listOf("TAMPILKAN", "GRUP")))
+        assertEquals(listOf("Dibuat (terlama dulu), dipilih", "Semua profil, dipilih", "Semua grup, dipilih"), ticked())
         tap(menu(), "Nama (A → Z)")
         assertEquals("the menu closes when something is chosen", null, Dropdown.current)
         assertEquals(listOf("Dua", "Satu", "Tiga"), rows().map { it[1] })
-        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
-        assertEquals(listOf("Nama (A → Z), dipilih"), ticked())
+        assertEquals("Nama (A → Z), dipilih", ticked().first())
         tap(menu(), "Dibuat (terbaru dulu)")
         assertEquals(listOf("Tiga", "Dua", "Satu"), rows().map { it[1] })
-        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
         tap(menu(), "Nama (A → Z)")
-        // Group, from the other button. What narrows the list is shown as a pill that undoes it.
-        described(Monkey.content(screen.get()), "Saring").performClick()
+        // Group, from the same menu. What narrows the list is shown as a pill that undoes it.
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
         assertTrue(Monkey.texts(menu()).toString(), Monkey.texts(menu()).containsAll(listOf("TAMPILKAN", "Semua profil", "GRUP", "Semua grup", "Toko (2)", "Tanpa grup", "Kelola grup…")))
-        assertEquals(listOf("Semua profil, dipilih", "Semua grup, dipilih"), ticked())
+        assertEquals(listOf("Nama (A → Z), dipilih", "Semua profil, dipilih", "Semua grup, dipilih"), ticked())
         tap(menu(), "Toko (2)")
         assertEquals(listOf("Dua", "Satu"), rows().map { it[1] })
         assertTrue(Monkey.texts(Monkey.content(screen.get())).containsAll(listOf("Grup: Toko", "2 dari 3 profil")))
@@ -1751,17 +1751,17 @@ class BackupTest {
         Monkey.idle()
         assertEquals(3, rows().size)
         assertFalse(Monkey.texts(Monkey.content(screen.get())).contains("Grup: Toko"))
-        // A second menu replaces the first; leaving the screen closes it.
-        described(Monkey.content(screen.get()), "Saring").performClick()
-        described(Monkey.content(screen.get()), "Urutkan").performClick()
+        // Opening the menu again replaces the one that is open; leaving the screen closes it.
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
-        assertEquals(Show.Sort.values().size, Monkey.texts(menu()).size)
+        assertTrue(Dropdown.current != null)
         screen.pause()
         assertEquals(null, Dropdown.current)
         screen.resume()
         Monkey.idle()
         // Narrowing, then a check of what is shown.
-        described(Monkey.content(screen.get()), "Saring").performClick()
+        described(Monkey.content(screen.get()), "Urut dan saring").performClick()
         Monkey.idle()
         tap(menu(), "Proxy tidak tersambung")
         assertEquals(listOf("Tiga"), rows().map { it[1] })
@@ -1786,9 +1786,9 @@ class BackupTest {
         Monkey.idle()
         assertTrue(Monkey.texts(Monkey.content(again.get())).contains("3 profil"))
         assertFalse(Monkey.all(Monkey.content(again.get()), View::class.java).any { it.contentDescription?.startsWith("Hapus saringan") == true })
-        described(Monkey.content(again.get()), "Urutkan").performClick()
+        described(Monkey.content(again.get()), "Urut dan saring").performClick()
         Monkey.idle()
-        assertEquals(listOf("Nama (A → Z), dipilih"), ticked())
+        assertEquals("Nama (A → Z), dipilih", ticked().first())
         Dropdown.close()
         again.get().finish()
         ProxyCheck.probe = { _, _ -> "ERR\nuji" }
@@ -1955,10 +1955,21 @@ class BackupTest {
         make(data, "Profile 1/Cookies", 512, 1)
         val screen = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
         Monkey.idle()
-        Monkey.all(Monkey.content(screen.get()), View::class.java).first { it.contentDescription?.toString() == "Lainnya" }.performClick()
+        // The bar at the bottom holds the four everyday actions; the rest is behind "Pengaturan".
+        val barLabels = listOf("Baru", "Massal", "Cek proxy", "Pengaturan")
+        assertTrue(Monkey.texts(Monkey.content(screen.get())).toString(), Monkey.texts(Monkey.content(screen.get())).containsAll(barLabels))
+        for (gone in listOf("Ekspor", "Impor")) assertFalse(gone, Monkey.texts(Monkey.content(screen.get())).contains(gone))
+        fun press(root: View, label: String) {
+            var v: View? = Monkey.all(root, android.widget.TextView::class.java).first { it.text.toString() == label }
+            while (v != null && !v.hasOnClickListeners()) v = v.parent as? View
+            v!!.performClick()
+            Monkey.idle()
+        }
+        press(Monkey.content(screen.get()), "Pengaturan")
         Monkey.idle()
-        assertEquals(listOf("Penyimpanan", "Cadangan otomatis", "Kelola grup…"), Monkey.texts(Dropdown.current!!.view))
-        Monkey.all(Dropdown.current!!.view, android.widget.TextView::class.java).first { it.text.toString() == "Penyimpanan" }.let { (it.parent as View).performClick() }
+        val settings = Monkey.dialog()!!.window!!.decorView
+        assertTrue(Monkey.texts(settings).toString(), Monkey.texts(settings).containsAll(listOf("Pengaturan", "Ekspor cadangan", "Impor cadangan", "Cadangan otomatis", "Penyimpanan", "Kelola grup")))
+        press(settings, "Penyimpanan")
         Monkey.idle()
         fun sheetTexts() = Monkey.texts(Monkey.dialog()!!.window!!.decorView)
         var waited = 0
