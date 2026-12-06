@@ -102,6 +102,8 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 
 10. **Bilah bawah (0.14.1).** Bilah bawah berisi empat tombol: Baru, Massal, Cek proxy, Pengaturan. Tidak ada yang terpotong, dan ikon roda gigi terlihat jelas di mode terang dan gelap. Pengaturan membuka lembar berisi Ekspor cadangan, Impor cadangan, Cadangan otomatis, Penyimpanan, dan Kelola grup; coba tiap barisnya sekali. Di kanan atas hanya ada tombol centang (pilih banyak).
 
+11. **Unduhan yang ditolak situs (0.14.2).** Di GitHub: Settings → Password and authentication → Recovery codes → View → Download. Yang diharapkan: `github-recovery-codes.txt` tersimpan dan isinya kode yang sama dengan di layar. Di 0.14.1 langkah ini gagal dengan "server menjawab 404". Kalau masih gagal, catat pesan galatnya persis. Coba juga satu unduhan biasa (gambar atau PDF) untuk memastikan jalur lama tidak terganggu.
+
 ## Yang perlu dilaporkan
 
 Nomor langkah yang gagal, apa yang terlihat, laporan crash kalau ada, dan angka dari langkah 2.1, 3.4, 4.3, dan 6.1.

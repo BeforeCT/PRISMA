@@ -173,6 +173,7 @@ Setiap push dan pull request diuji dan dibangun oleh GitHub Actions (`.github/wo
 `sh test.sh` menjalankan tiga lapis uji di komputer, tanpa ponsel:
 
 - **Inti Rust:** penerusan lewat SOCKS5, SOCKS4a, dan HTTP, penolakan saat sandi proxy salah, dan teks proxy yang sengaja dirusak.
+- **Skrip unduhan** (`tools/download_js_test.js`): skrip yang dipasang aplikasi ke halaman untuk unduhan dijalankan persis seperti yang dibangun kode Kotlin, terhadap halaman tiruan.
 - **Skrip halaman** (`tools/guard_test.js`, `tools/tz_shim_test.js`): dijalankan di konteks V8 terpisah dengan DOM tiruan, dan aritmetika jam dibandingkan dengan jam asli di 13 zona waktu.
 - **Robolectric:** layar asli aplikasi dengan WebView tiruan. Mencakup round-trip cadangan, migrasi basis data dari versi lama, format cookie, dan uji tekanan: ribuan profil, berkas cadangan yang dirusak acak, ekspor saat thread lain menulis, folder cadangan yang gagal dengan berbagai cara, dan penekanan tombol acak di setiap layar.
 
@@ -200,7 +201,7 @@ Sebelum mengirim perubahan, `sh test.sh` harus lulus dan `gradle :app:lintReleas
 **Browser**
 
 - Pengaturan proxy WebView berlaku untuk seluruh proses, jadi hanya satu profil yang hidup pada satu waktu. Mengubah sakelar proxy dari dalam browser membuka ulang profil.
-- Unduhan berhenti kalau profil ditutup dan tidak bisa dilanjutkan dari tengah. Unduhan yang dipicu formulir POST diambil ulang dengan GET, jadi bisa gagal di situs yang mensyaratkan POST.
+- Unduhan berhenti kalau profil ditutup dan tidak bisa dilanjutkan dari tengah. Berkas yang dikirim situs sebagai jawaban formulir (POST), atau yang ditolak situs saat diminta ulang oleh aplikasi, diambil oleh halamannya sendiri lalu disimpan; berkas seperti itu dimuat ke memori dulu, jadi cocok untuk berkas kecil sampai sedang, dan formulirnya terkirim dua kali.
 - Profil yang pernah dibuka tetap dimuat oleh WebView sampai aplikasi ditutup. Setelah membuka sangat banyak profil dalam satu sesi, tutup aplikasi dari daftar aplikasi terbaru untuk melepas memorinya.
 - Pengelompokan situs memakai aturan sederhana untuk domain seperti `co.id`, bukan daftar public suffix lengkap.
 - Blur sungguhan hanya ada di balik lembar bawah pada Android 12 ke atas.

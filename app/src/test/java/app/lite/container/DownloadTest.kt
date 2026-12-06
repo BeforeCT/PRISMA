@@ -254,6 +254,55 @@ class DownloadTest {
     }
 
     @Test
+    fun aRefusedDownloadIsHandedToThePage() {
+        fun settle() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val bridge = Downloads.Bridge(ctx)
+        val body = "kode-1\nkode-2\n".toByteArray()
+        // The site answers 404 to the app's own request. The page is asked, and feeds the file in.
+        var offered = ""
+        val d = Download(1, 1, "github-recovery-codes.txt")
+        Downloads.fetch(ctx, d, url("/nothing-here"), 0, null, null, null, null, null, onRefused = { _, token -> offered = token; true })
+        settle()
+        assertTrue(offered.isNotEmpty())
+        assertEquals(Download.State.Running, d.state)
+        bridge.begin(offered, "text/plain", body.size.toString(), "lain.apk")
+        bridge.chunk(offered, Base64.encodeToString(body, Base64.NO_WRAP))
+        bridge.end(offered, "")
+        assertEquals(Download.State.Done, d.state)
+        assertEquals("github-recovery-codes.txt", saved.single().name)
+        assertArrayEquals(body, saved.single().bytes.toByteArray())
+        // A page that cannot get it either reports the site's answer.
+        var second = ""
+        val d2 = Download(2, 1, "x.txt")
+        Downloads.fetch(ctx, d2, url("/nothing-here"), 0, null, null, null, null, null, onRefused = { _, token -> second = token; true })
+        settle()
+        bridge.end(second, "server menjawab 404")
+        assertEquals(Download.State.Failed, d2.state)
+        assertEquals("server menjawab 404", d2.error)
+        // No page to ask (the tab is gone): the download fails as before.
+        val d3 = Download(3, 1, "x.txt")
+        Downloads.fetch(ctx, d3, url("/nothing-here"), 0, null, null, null, null, null, onRefused = { _, _ -> false })
+        settle()
+        assertEquals(Download.State.Failed, d3.state)
+        assertEquals("server menjawab 404", d3.error)
+        // A cancelled one is not offered, and a failure that is not a refusal is not either.
+        val d4 = Download(4, 1, "x.txt").apply { cancelled = true }
+        Downloads.fetch(ctx, d4, url("/nothing-here"), 0, null, null, null, null, null, onRefused = { _, _ -> throw AssertionError("offered") })
+        val d5 = Download(5, 1, "x.txt")
+        Downloads.fetch(ctx, d5, url("/short"), 0, null, null, null, null, null, onRefused = { _, _ -> throw AssertionError("offered") })
+        settle()
+        assertEquals(listOf(Download.State.Cancelled, Download.State.Failed), listOf(d4.state, d5.state))
+
+        // The scripts given to pages, written out for tools/download_js_test.js to run in a JavaScript engine.
+        val out = java.io.File("build/js").apply { mkdirs() }
+        java.io.File(out, "hook.js").writeText(Downloads.HOOK_JS)
+        java.io.File(out, "page.js").writeText(Downloads.pageScript("https://site.example/export", "TOKEN"))
+        java.io.File(out, "posted.js").writeText(Downloads.postedScript("https://site.example/export"))
+        java.io.File(out, "blob.js").writeText(Downloads.blobScript("blob:https://site.example/1", "TOKEN"))
+        assertTrue(Downloads.pageScript("https://a.example/\"+alert(1)+\"", "t").contains("\\\"+alert(1)+\\\""))
+    }
+
+    @Test
     fun fileNames() {
         assertEquals("proxies.txt", Downloads.fileName("https://a.example/x", "attachment; filename=\"proxies.txt\"", "text/plain"))
         assertEquals("laporan akhir.pdf", Downloads.fileName("https://a.example/x", "attachment; filename*=UTF-8''laporan%20akhir.pdf; filename=\"fallback.pdf\"", null))

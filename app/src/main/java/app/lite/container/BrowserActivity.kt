@@ -544,7 +544,27 @@ class BrowserActivity : Activity() {
         ).joinToString("  ·  ")
         Sheet(this, "Unduh berkas?", "$name\n$details").action("Unduh") {
             when {
-                web -> Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar)
+                web -> {
+                    // A site can refuse the app's own request for a file it serves to its page. The page then fetches it.
+                    val viaPage: (Download, String) -> Boolean = { _, token ->
+                        val page = tab.web
+                        if (destroyed || page == null) false else {
+                            page.evaluateJavascript(Downloads.pageScript(url, token), null)
+                            true
+                        }
+                    }
+                    val page = tab.web
+                    if (page == null) Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar)
+                    else page.evaluateJavascript(Downloads.postedScript(url)) { posted ->
+                        if (destroyed) return@evaluateJavascript
+                        val still = tab.web
+                        if (posted == "true" && still != null) {
+                            // The file is the answer to a form the page sent with POST; asking for it with GET would get another answer.
+                            val (token, _) = Downloads.expect(profile.id, name)
+                            still.evaluateJavascript(Downloads.pageScript(url, token), null)
+                        } else Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar, viaPage)
+                    }
+                }
                 url.startsWith("data:") -> Downloads.saveData(this, profile.id, url, null)
                 url.startsWith("blob:") && tab.web != null -> {
                     val (token, _) = Downloads.expect(profile.id, name)

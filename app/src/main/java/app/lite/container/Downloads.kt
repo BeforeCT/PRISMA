@@ -145,12 +145,12 @@ object Downloads {
      */
     fun start(
         ctx: Context, pid: Long, url: String, proxyPort: Int, userAgent: String?, referer: String?,
-        disposition: String?, mime: String?, cookies: CookieEngine?,
+        disposition: String?, mime: String?, cookies: CookieEngine?, onRefused: ((Download, String) -> Boolean)? = null,
     ): Download {
         val d = add(pid, fileName(url, disposition, mime))
         val app = ctx.applicationContext
         val host = Native.host
-        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies, host) }, "download-${d.id}").start()
+        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies, host, onRefused) }, "download-${d.id}").start()
         return d
     }
 
@@ -158,6 +158,7 @@ object Downloads {
     internal fun fetch(
         ctx: Context, d: Download, startUrl: String, proxyPort: Int, userAgent: String?, referer: String?,
         disposition: String?, mime: String?, cookies: CookieEngine?, proxyHost: String = "127.0.0.1",
+        onRefused: ((Download, String) -> Boolean)? = null,
     ) {
         val proxy = if (proxyPort > 0) Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort)) else Proxy.NO_PROXY
         var url = startUrl
@@ -188,6 +189,7 @@ object Downloads {
                     conn = null
                     continue
                 }
+                if (code in 400..499) throw Refused(code)
                 if (code !in 200..299) throw IOException("server menjawab $code")
                 // The answer knows the file better than the link did.
                 val answered = c.getHeaderField("Content-Disposition")
@@ -212,10 +214,42 @@ object Downloads {
             }
             throw IOException("terlalu banyak pengalihan")
         } catch (e: Exception) {
-            finish(d, if (d.cancelled) Download.State.Cancelled else Download.State.Failed, e.message ?: e.javaClass.simpleName)
+            if (e is Refused && onRefused != null && !d.cancelled) handOver(d, e.message.orEmpty(), onRefused)
+            else finish(d, if (d.cancelled) Download.State.Cancelled else Download.State.Failed, e.message ?: e.javaClass.simpleName)
         } finally {
             conn?.disconnect()
         }
+    }
+
+    /** The site turned the request down (401, 403, 404 and the like). */
+    private class Refused(code: Int) : IOException("server menjawab $code")
+
+    /**
+     * A site can turn down a request made from here that it serves to its own page: the page sent
+     * a form, or headers only the browser has. The download is then offered to [take], on the main
+     * thread, with a token for [Bridge]; a page that fetches the file itself feeds it in through that.
+     * When [take] says no, the download fails with the site's answer.
+     */
+    private fun handOver(d: Download, error: String, take: (Download, String) -> Boolean) {
+        val token = await(d)
+        main.post {
+            val taken = try {
+                take(d, token)
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!taken && pending.remove(token) != null) finish(d, Download.State.Failed, error)
+        }
+    }
+
+    /** Lets a page feed [d] through [Bridge] with the token returned, for as long as it starts within half a minute. */
+    private fun await(d: Download): String {
+        val token = UUID.randomUUID().toString()
+        pending[token] = d
+        main.postDelayed({
+            if (d.target == null && pending.remove(token) != null) finish(d, Download.State.Failed, "halaman tidak mengirim berkasnya")
+        }, 30_000)
+        return token
     }
 
     // ---- data: ------------------------------------------------------------------------------
@@ -257,7 +291,13 @@ object Downloads {
         "try{if(o instanceof Blob){m.set(u,o);if(m.size>6)m.delete(m.keys().next().value)}}catch(e){}return u};" +
         "function note(a){try{if(a&&a.hasAttribute&&a.hasAttribute('download'))window.__prismaName={n:a.download,u:a.href}}catch(e){}}" +
         "var k=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){note(this);return k.apply(this,arguments)};" +
-        "document.addEventListener('click',function(e){var t=e.target;note(t&&t.closest?t.closest('a'):null)},true)})()"
+        "document.addEventListener('click',function(e){var t=e.target;note(t&&t.closest?t.closest('a'):null)},true);" +
+        // A form sent with POST whose answer is a file: the app hears only the address, so the form is kept to be sent again.
+        "function form(f,s){try{if(!f||!f.getAttribute)return;var g=function(a,b){return(s&&s.getAttribute&&s.getAttribute(a))||f.getAttribute(b)||''};" +
+        "if(g('formmethod','method').toLowerCase()!=='post'){window.__prismaForm=null;return}var d;try{d=s?new FormData(f,s):new FormData(f)}catch(e){d=new FormData(f)}" +
+        "window.__prismaForm={u:new URL(g('formaction','action'),location.href).href,e:g('formenctype','enctype').toLowerCase(),d:d}}catch(e){}}" +
+        "document.addEventListener('submit',function(e){form(e.target,e.submitter)},true);" +
+        "var fs=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){form(this,null);return fs.apply(this,arguments)}})()"
 
     /** Script that answers with the file name the page gave blob [url] through `<a download>`, or "". */
     fun blobNameScript(url: String) = "(function(u){var n=window.__prismaName;return n&&n.u===u?String(n.n||''):''})(${JSONObject.quote(url)})"
@@ -268,21 +308,32 @@ object Downloads {
     /** Registers a download the page will feed through [Bridge]; returns its secret token. */
     fun expect(pid: Long, suggested: String): Pair<String, Download> {
         val d = add(pid, suggested)
-        val token = UUID.randomUUID().toString()
-        pending[token] = d
-        main.postDelayed({
-            if (d.target == null && pending.remove(token) != null) finish(d, Download.State.Failed, "halaman tidak mengirim berkasnya")
-        }, 30_000)
-        return token to d
+        return await(d) to d
     }
 
-    /** Script that reads blob [url] in the page and sends it to [Bridge] in pieces. */
-    fun blobScript(url: String, token: String) = "(function(u,t){var B=window.$BRIDGE;function fail(e){B.end(t,String(e||'gagal'))}" +
+    /** The part of a page script that sends a Blob to [Bridge] in pieces. */
+    private const val SENDER = "var B=window.$BRIDGE;function fail(e){B.end(t,String((e&&e.message)||e||'gagal'))}" +
         "var n=window.__prismaName;var name=(n&&n.u===u)?n.n:'';" +
         "function send(b){var s=0,z=b.size,C=393216;B.begin(t,b.type||'',String(z),name);" +
         "(function next(){if(s>=z){B.end(t,'');return}var r=new FileReader();" +
         "r.onload=function(){var d=r.result;B.chunk(t,d.substring(d.indexOf(',')+1));s+=C;next()};" +
-        "r.onerror=function(){fail('data tidak terbaca')};r.readAsDataURL(b.slice(s,s+C))})()}" +
+        "r.onerror=function(){fail('data tidak terbaca')};r.readAsDataURL(b.slice(s,s+C))})()}"
+
+    /** Script that tells whether the page last sent a POST form to [url]. */
+    fun postedScript(url: String) = "(function(u){var f=window.__prismaForm;return !!(f&&f.u===u)})(${JSONObject.quote(url)})"
+
+    /**
+     * Script that makes the page fetch [url] itself, with its own cookies and headers, and send the
+     * answer to [Bridge]. A POST form the page sent to that address is sent again as it was.
+     */
+    fun pageScript(url: String, token: String) = "(function(u,t){$SENDER" +
+        "var f=window.__prismaForm,o={credentials:'include'};" +
+        "if(f&&f.u===u){o.method='POST';o.body=f.e==='multipart/form-data'?f.d:new URLSearchParams(f.d)}" +
+        "fetch(u,o).then(function(r){if(!r.ok)throw new Error('server menjawab '+r.status);return r.blob()}).then(send).catch(fail)})" +
+        "(${JSONObject.quote(url)},${JSONObject.quote(token)})"
+
+    /** Script that reads blob [url] in the page and sends it to [Bridge] in pieces. */
+    fun blobScript(url: String, token: String) = "(function(u,t){$SENDER" +
         "var m=window.__prismaBlobs&&window.__prismaBlobs.get(u);" +
         "if(m)send(m);else fetch(u).then(function(r){return r.blob()}).then(send).catch(fail)})" +
         "(${JSONObject.quote(url)},${JSONObject.quote(token)})"

@@ -109,6 +109,14 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Perubahan 0.14.2
+
+Laporan pemilik dari ponsel: unduhan `github-recovery-codes.txt` gagal dengan "server menjawab 404". WebView hanya memberi tahu alamat berkas lewat `DownloadListener`, lalu `Downloads.fetch` memintanya ulang dengan GET dari luar halaman, dan GitHub menolaknya. Alasan persis penolakan belum dipastikan (butuh akun): tombolnya mengirim formulir POST, atau GitHub hanya melayani permintaan dari halamannya.
+
+Perbaikan menutup keduanya. `Downloads.HOOK_JS` kini juga mengingat formulir POST terakhir yang dikirim halaman (`window.__prismaForm`: alamat, enctype, FormData; lewat peristiwa `submit` dan `form.submit()`). Di `BrowserActivity.confirmDownload`: kalau alamat unduhan sama dengan alamat formulir itu (`postedScript`), halaman langsung diminta mengambil berkasnya (`pageScript`: `fetch` dengan `credentials: 'include'`, POST dengan isi formulir yang sama) dan mengirimnya ke `Bridge` seperti unduhan blob. Kalau tidak, `Downloads.fetch` berjalan seperti biasa, dan bila situs menjawab 4xx unduhan yang sama diserahkan ke halaman (`onRefused` → `handOver`) sebelum dinyatakan gagal. Nama berkas tetap yang disetujui pengguna.
+
+Akibat yang perlu diingat: formulir terkirim dua kali (sekali oleh WebView, sekali oleh `fetch`), berkas lewat jalur ini dimuat ke memori halaman dan dikirim per 384 KB lewat jembatan JS, dan `fetch` lintas-asal tanpa CORS tetap gagal. Skrip-skrip itu ditulis `DownloadTest` ke `app/build/js` dan dijalankan `tools/download_js_test.js` di Node, jadi yang diuji adalah teks persis buatan Kotlin. Apakah ini benar-benar menyelesaikan kasus GitHub baru terbukti setelah dicoba di ponsel.
+
 ## Perubahan 0.14.1
 
 Hanya tata letak layar daftar profil, atas permintaan pemilik. Bilah bawah menjadi empat tombol: Baru, Massal, Cek proxy, Pengaturan (`Glyph.Gear`). Ekspor, Impor, Cadangan otomatis, Penyimpanan, dan Kelola grup pindah ke lembar `MainActivity.settings()`. Kepala layar tinggal judul, jumlah profil, dan tombol pilih banyak; tombol "+" dan titik tiga di sana dihapus karena isinya sudah ada di bilah bawah. Lembar perantara "Ekspor" (Ekspor sekarang / Cadangan otomatis) dihapus. Dua ikon urut dan saring di samping kolom cari digabung menjadi satu tombol ("Urut dan saring") dengan satu menu `viewMenu` berisi bagian Urutkan, Tampilkan, dan Grup; menunya bergulir kalau lebih tinggi dari ruang di bawah tombol. Tidak ada perubahan perilaku, skema, atau format berkas. Uji yang mengetuk "Ekspor" di layar utama kini lewat "Pengaturan".

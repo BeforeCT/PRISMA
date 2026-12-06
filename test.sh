@@ -18,6 +18,8 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 "${GRADLE:-gradle}" --no-daemon -q :app:testDebugUnitTest "$@" || status=$?
 grep -hoE '<testsuite [^>]*failures="[0-9]+" errors="[0-9]+"|<testcase name="[^"]*"|<failure message="[^"]{0,400}' \
     app/build/test-results/testDebugUnitTest/*.xml
+# The scripts that fetch a download inside the page, as the Kotlin code builds them (written out by DownloadTest).
+if command -v node >/dev/null 2>&1; then node tools/download_js_test.js || status=1; fi
 # Timings and counts printed by the stress tests.
 grep -ho "STRESS [^<]*" app/build/test-results/testDebugUnitTest/*.xml || true
 exit "${status:-0}"
