@@ -73,6 +73,100 @@ class StressTest {
         File(ctx.filesDir, "restore").deleteRecursively()
     }
 
+    @Test
+    fun proxiesOfExistingProfilesAreGivenReplacedAndRemoved() {
+        val db = Db.get(ctx)
+        val bare = (1..5).map { db.insert("Kosong $it", "") }
+        val old = (1..4).map { db.insert("Lama $it", "http://lama$it.example:80") }
+        val before = old.map { db.profile(it)!!.proxy }
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        fun proxies(ids: List<Long>) = ids.map { db.profile(it)!!.proxy }
+        fun open() {
+            tap(content(main), "Massal")
+            tap(sheet(), "Atur proxy")
+        }
+        fun note(start: String) = assertTrue(texts(sheet()).toString(), texts(sheet()).any { it.startsWith(start) })
+        fun paste(lines: String) = all(sheet(), EditText::class.java).single().setText(lines)
+
+        // Profiles without a proxy are the ones offered first. Nothing pasted, or nothing usable: nothing changes.
+        open()
+        note("5 profil tanpa proxy akan diberi proxy.")
+        tap(sheet(), "Pasang proxy")
+        assertTrue(texts(sheet()).contains("Tempel minimal satu proxy."))
+        paste("ini bukan proxy\ndirect")
+        tap(sheet(), "Pasang proxy")
+        assertTrue(texts(sheet()).contains("Tidak ada baris proxy yang valid."))
+        tap(sheet(), "Hapus proxy")
+        assertTrue(texts(sheet()).contains("Tidak ada proxy untuk dihapus di pilihan ini."))
+        assertEquals(List(5) { "" } + before, proxies(bare + old))
+        // Two proxies for five profiles: handed out in list order, in turns. Profiles that had one keep it.
+        paste("1.1.1.1:80\nini bukan proxy\n2.2.2.2:81")
+        tap(sheet(), "Pasang proxy")
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Proxy 5 profil dipasang"))
+        dialog()!!.dismiss()
+        idle()
+        val order = db.ids("").filter { it in bare }
+        val given = proxies(order)
+        assertEquals(2, given.toSet().size)
+        assertTrue(given.none { it.isEmpty() })
+        assertEquals(listOf(given[0], given[1], given[0], given[1], given[0]), given)
+        assertEquals(before, proxies(old))
+
+        // Now none is without a proxy, so replacing is offered. One proxy for all nine.
+        open()
+        note("9 profil ber-proxy akan diganti proxynya.")
+        tap(sheet(), "Tanpa proxy")
+        note("0 profil tanpa proxy")
+        paste("socks5://baru.example:1080")
+        tap(sheet(), "Pasang proxy")
+        assertTrue(texts(sheet()).contains("Semua profil di daftar ini sudah punya proxy."))
+        tap(sheet(), "Semua")
+        note("9 profil, dengan atau tanpa proxy")
+        tap(sheet(), "Pasang proxy")
+        idle()
+        assertEquals(setOf("socks5://baru.example:1080"), proxies(bare + old).toSet())
+        dialog()?.dismiss()
+        idle()
+
+        // Taking proxies away asks first, and touches only the profiles the list shows.
+        all(content(main), EditText::class.java).first().setText("Kosong")
+        idle()
+        open()
+        note("5 profil ber-proxy")
+        tap(sheet(), "Hapus proxy")
+        assertTrue(texts(sheet()).contains("Hapus proxy 5 profil?"))
+        dialog()!!.dismiss()
+        idle()
+        assertEquals("backing out of the question removes nothing", 9, db.proxied().size)
+        // The sheet under the question is still there, but the test can only reach the newest window; open a fresh one.
+        open()
+        tap(sheet(), "Hapus proxy")
+        tap(sheet(), "Hapus proxy")
+        idle()
+        assertEquals(List(5) { "" }, proxies(bare))
+        assertEquals(List(4) { "socks5://baru.example:1080" }, proxies(old))
+        assertEquals(old.toSet(), db.proxied())
+        assertTrue(bare.all { db.profile(it)!!.tz.isEmpty() })
+
+        // The same sheet from the ticked profiles.
+        all(content(main), EditText::class.java).first().setText("")
+        idle()
+        all(content(main), View::class.java).first { it.contentDescription?.toString() == "Pilih banyak" }.performClick()
+        idle()
+        tap(content(main), "Pilih semua")
+        tap(content(main), "Aksi")
+        tap(sheet(), "Atur proxy")
+        note("5 profil tanpa proxy")
+        tap(sheet(), "Ber-proxy")
+        note("4 profil ber-proxy")
+        tap(sheet(), "Hapus proxy")
+        tap(sheet(), "Hapus proxy")
+        idle()
+        assertTrue(db.proxied().isEmpty())
+        assertTrue("picking ends when the work is done", texts(content(main)).none { it.endsWith("dipilih") })
+    }
+
     // ---- helpers ------------------------------------------------------------------------------
 
     private fun idle() = Monkey.idle()
@@ -104,6 +198,7 @@ class StressTest {
 
     private fun bulk(main: MainActivity, count: String, proxies: String, home: String) {
         tap(content(main), "Massal")
+        tap(sheet(), "Buat banyak profil")
         val fields = all(sheet(), EditText::class.java)
         assertEquals("prefix, count, proxies, start page", 4, fields.size)
         fields[1].setText(count)
@@ -273,6 +368,7 @@ class StressTest {
         idle()
         assertTrue(texts(content(main)).contains("2874 profil"))
         tap(content(main), "Massal")
+        tap(sheet(), "Buat banyak profil")
         dialog()!!.dismiss()
 
         // Everything at once, from a row's menu this time.
@@ -1595,10 +1691,11 @@ class StressTest {
         // New proxies for all of them: 120 lines, a few of them rubbish.
         val fresh = (0 until 120).map { "http://baru$it.example:${8000 + it}" }
         tap(content(main), "Aksi")
-        tap(sheet(), "Ganti proxy")
+        tap(sheet(), "Atur proxy")
+        tap(sheet(), "Semua")
         all(sheet(), EditText::class.java).single().setText((fresh + listOf("ini bukan proxy", "ftp://x:1", "")).shuffled(rnd).joinToString("\n"))
-        val replaceMs = time { tap(sheet(), "Ganti proxy") }
-        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Proxy $total profil diganti"))
+        val replaceMs = time { tap(sheet(), "Pasang proxy") }
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Proxy $total profil dipasang"))
         dialog()!!.dismiss()
         idle()
         val now = db.ids("").map { db.profile(it)!!.proxy }

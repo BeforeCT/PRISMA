@@ -203,7 +203,7 @@ object Bulk {
     }
 }
 
-/** New proxies for profiles that already exist ("Ganti proxy"). */
+/** New proxies for profiles that already exist ("Atur proxy"). */
 class Spread(val proxies: List<String>, val bad: List<String>, val given: Int, val error: String? = null)
 
 /** Says how long ago something happened, the way the profile list shows it. */
@@ -555,6 +555,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** The profiles that have a proxy, switched on or not. */
+    fun proxied(): HashSet<Long> = readableDatabase.rawQuery("SELECT _id FROM profiles WHERE proxy <> ''", null).use { c ->
+        HashSet<Long>(c.count * 2).apply { while (c.moveToNext()) add(c.getLong(0)) }
     }
 
     /** The profile that was opened most recently, or 0 when none has been opened. */

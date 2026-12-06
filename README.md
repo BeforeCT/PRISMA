@@ -61,7 +61,8 @@ Tiga hal yang dijaga sejak awal:
 - **Penyimpanan:** Pengaturan > Penyimpanan menampilkan pemakaian ruang dan batas cache halaman (100 MB, 300 MB, 1 GB, atau tanpa batas; bawaan 300 MB). Kalau cache semua profil melewati batas, cache profil yang paling lama tidak dibuka dihapus saat aplikasi dibuka. Login, cookie, tab, dan data situs tidak ikut terhapus.
 - **Grup berwarna:** label di samping nama profil, dengan saringan per grup. Grup ikut cadangan dan berkas satu-profil.
 - **Cek proxy massal:** tombol **Cek proxy** mengecek proxy semua profil yang sedang tampil, delapan sekaligus. Hasilnya tertulis di depan proxy tiap profil: `ID · 320 ms`, `Lambat · US · 4,2 dtk` (3 detik atau lebih), atau `Tidak tersambung` dengan titik merah. Hasil dihapus begitu proxy profil itu diganti.
-- **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, ganti proxy (daftar baru dibagikan berurutan), pindahkan ke grup, atau tutup semua tab.
+- **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, atur proxy, pindahkan ke grup, atau tutup semua tab.
+- **Atur proxy massal:** satu lembar untuk memasang proxy ke profil yang belum punya, mengganti proxy profil yang sudah punya, atau menghapusnya. Pilih sasaran (**Tanpa proxy**, **Ber-proxy**, **Semua**), tempel daftar, lalu **Pasang proxy**; daftar dibagikan berurutan dan dipakai bergiliran bila kurang. **Hapus proxy** meminta konfirmasi. Dibuka dari **Massal** → **Atur proxy** (berlaku untuk profil yang sedang tampil, jadi bisa dipersempit dengan pencarian, saringan, atau grup) atau dari **Pilih banyak** → **Aksi** (profil yang dicentang).
 - **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
 
 ### Proxy

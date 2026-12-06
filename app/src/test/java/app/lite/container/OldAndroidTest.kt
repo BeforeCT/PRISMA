@@ -111,7 +111,7 @@ class OldAndroidTest {
         CookieSources.open = { _, _ -> Monkey.FakeCookies(300) }
         // These three reach the Rust core. It can be loaded into one test environment only, and that
         // one is StressTest's; pressing them here would take it away from there.
-        val skip = listOf("Tes proxy", "Simpan", "Buat profil", "Ganti proxy")
+        val skip = listOf("Tes proxy", "Simpan", "Buat profil", "Pasang proxy")
         ProxyCheck.probe = { _, _ -> "ERR\nuji" }
         var presses = 0
         for (seed in 1L..3L) {

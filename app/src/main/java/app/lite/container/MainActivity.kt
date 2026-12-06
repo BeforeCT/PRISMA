@@ -201,7 +201,7 @@ class MainActivity : Activity() {
         }
         bar = glassBar(
             barItem(Glyph.Plus, "Baru") { edit(null) },
-            barItem(Glyph.List, "Massal") { bulkAdd() },
+            barItem(Glyph.List, "Massal") { bulkMenu() },
             barItem(Glyph.Shield, "Cek proxy") { askCheck() },
             barItem(Glyph.Gear, "Pengaturan") { settings() },
         )
@@ -572,7 +572,7 @@ class MainActivity : Activity() {
         }
         actionSheet("${ids.size} profil dipilih", null, listOf(
             Choice("Cek proxy") { checkProxies(ids) },
-            Choice("Ganti proxy") { replaceProxies(ids) },
+            Choice("Atur proxy") { proxySheet(ids) },
             Choice("Pindahkan ke grup") { assignGroup(ids) },
             Choice("Tutup semua tab") { closeTabs(ids) },
         ))
@@ -594,35 +594,89 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun replaceProxies(ids: List<Long>) {
-        val n = ids.size
-        val lines = field("Satu proxy per baris", "", multiline = true).apply { minLines = 4 }
+    /** "Massal" on the bar: many new profiles, or the proxies of the profiles the list shows. */
+    private fun bulkMenu() = actionSheet("Massal", null, listOf(
+        Choice("Buat banyak profil") { bulkAdd() },
+        Choice("Atur proxy") { proxySheet(db.ids(filter, show)) },
+    ))
+
+    /**
+     * One sheet for the proxies of profiles that already exist: give them to those without one,
+     * replace them on those that have one, or take them away. [ids] are in the order of the list.
+     */
+    private fun proxySheet(ids: List<Long>) {
+        if (ids.isEmpty()) {
+            toast("Tidak ada profil di daftar")
+            return
+        }
+        val proxied = db.proxied()
+        val groups = listOf(ids.filter { it !in proxied }, ids.filter { it in proxied }, ids)
+        var target = if (groups[0].isNotEmpty()) 0 else 1
+        val lines = field("Satu proxy per baris", "", multiline = true).apply { minLines = 3 }
+        val note = text("", Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(8), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
         val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
-        val sheet = Sheet(this, "Ganti proxy $n profil")
-        sheet.add(caption("Daftar proxy baru"), 0).add(lines, 0)
-            .add(text("Proxy dibagikan berurutan mengikuti urutan profil di daftar. Kalau proxy lebih sedikit dari profil, dipakai bergiliran. Cookie dan login tidak berubah.", Type.Footnote, pal.label2).apply {
-                setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
-            })
-            .add(error, 0)
-            .action("Ganti proxy", keepOpen = true) {
+        fun describe() {
+            val n = groups[target].size
+            note.text = when (target) {
+                0 -> "$n profil tanpa proxy akan diberi proxy."
+                1 -> "$n profil ber-proxy akan diganti proxynya."
+                else -> "$n profil, dengan atau tanpa proxy, akan diberi proxy baru."
+            } + " Proxy dibagikan berurutan mengikuti urutan daftar; kalau kurang, dipakai bergiliran. Cookie dan login tidak berubah."
+            error.text = ""
+        }
+        describe()
+        fun finished() = if (picking) stopPicking() else reload()
+        val sheet = Sheet(this, "Atur proxy")
+        sheet.add(segmented(listOf("Tanpa proxy", "Ber-proxy", "Semua"), target) { target = it; describe() }, 0)
+            .add(lines).add(note, 0).add(error, 0)
+            .action("Pasang proxy", keepOpen = true) {
+                val chosen = groups[target]
+                val n = chosen.size
+                if (n == 0) {
+                    error.text = if (target == 0) "Semua profil di daftar ini sudah punya proxy." else "Tidak ada profil ber-proxy di daftar ini."
+                    return@action
+                }
                 val plan = Bulk.spread(n, lines.text.toString()) { Native.normalize(it) }
                 if (plan.error != null) {
                     error.text = plan.error
                     return@action
                 }
                 try {
-                    db.setProxies(ids.zip(plan.proxies))
+                    db.setProxies(chosen.zip(plan.proxies))
                 } catch (_: android.database.sqlite.SQLiteException) {
-                    error.text = "Tidak bisa menyimpan. Periksa sisa penyimpanan perangkat. Tidak ada proxy yang diganti."
+                    error.text = "Tidak bisa menyimpan. Periksa sisa penyimpanan perangkat. Tidak ada proxy yang diubah."
                     return@action
                 }
                 sheet.dismiss()
-                if (picking) stopPicking() else reload()
+                finished()
                 val notes = ArrayList<String>()
                 if (plan.given < n) notes.add("${plan.given} proxy dipakai bergiliran oleh $n profil, jadi beberapa profil berbagi IP.")
                 else if (plan.given > n) notes.add("Hanya $n proxy pertama yang dipakai dari ${plan.given}.")
                 if (plan.bad.isNotEmpty()) notes.add("${plan.bad.size} baris tidak valid dan dilewati:\n${plan.bad.take(5).joinToString("\n")}")
-                if (notes.isEmpty()) toast("Proxy $n profil diganti") else notice("Proxy $n profil diganti", notes.joinToString("\n\n"))
+                if (notes.isEmpty()) toast("Proxy $n profil dipasang") else notice("Proxy $n profil dipasang", notes.joinToString("\n\n"))
+            }
+            .action("Hapus proxy", filled = false, color = pal.red, keepOpen = true) {
+                val those = groups[target].filter { it in proxied }
+                val n = those.size
+                if (n == 0) {
+                    error.text = "Tidak ada proxy untuk dihapus di pilihan ini."
+                    return@action
+                }
+                confirm(
+                    "Hapus proxy $n profil?",
+                    "Profil itu akan tersambung langsung memakai IP ponsel ini, atau IP VPN kalau VPN menyala. Alamat proxynya dihapus dari profil. Cookie dan login tidak berubah.",
+                    "Hapus proxy", destructive = true,
+                ) {
+                    try {
+                        db.setProxies(those.map { it to "" })
+                    } catch (_: android.database.sqlite.SQLiteException) {
+                        error.text = "Tidak bisa menyimpan. Periksa sisa penyimpanan perangkat. Tidak ada proxy yang dihapus."
+                        return@confirm
+                    }
+                    sheet.dismiss()
+                    finished()
+                    toast("Proxy $n profil dihapus")
+                }
             }.cancel().show()
     }
 

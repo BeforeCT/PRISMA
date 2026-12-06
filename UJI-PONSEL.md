@@ -41,7 +41,7 @@ Untuk log lengkap lewat kabel USB: `adb logcat -b crash -b main -d > log.txt` se
 12. **Urut dan saring.** Di samping kolom cari ada satu ikon (tiga garis). Ketuk → "Terakhir dibuka": profil yang baru dibuka harus di paling atas. Ketuk lagi → "Belum pernah dibuka": hanya profil itu yang tersisa, dan label "Belum pernah dibuka ×" muncul di bawah kolom cari; ketuk labelnya untuk melepas saringan. Menunya panjang: periksa bahwa ia bisa digulir sampai "Kelola grup…", tidak terpotong di tepi layar dan tertutup saat diketuk di luarnya. Tutup dan buka lagi aplikasinya: urutan tetap, saringan kembali ke "Semua".
 13. **Grup.** Titik tiga → "Pindahkan ke grup" → "Grup baru…", beri nama dan warna. Label grup harus muncul di samping nama. Ketuk "Grup" lalu pilih grup itu: hanya anggotanya yang tampil. Periksa apakah label, sakelar, dan titik tiga muat di layar tanpa saling menimpa.
 14. **Cek proxy massal.** Ketuk "Cek proxy" → "Mulai cek". Hitungan harus berjalan, dan setelah selesai tiap profil menampilkan negara dan waktu (misalnya `ID · 320 ms`) atau `Tidak tersambung` dengan titik merah. Bandingkan dua atau tiga hasil dengan "Tes proxy" di Edit. Coba juga "Berhenti" di tengah jalan.
-15. **Ganti proxy dan tutup tab massal.** Centang (kanan atas) → pilih beberapa profil → "Aksi" → "Ganti proxy", tempel daftar baru. Proxy tiap profil harus berganti sesuai urutan dan login tidak hilang. Lalu "Aksi" → "Tutup semua tab": jumlah tab profil terpilih menjadi 0.
+15. **Ganti proxy dan tutup tab massal.** Centang (kanan atas) → pilih beberapa profil → "Aksi" → "Atur proxy" → "Ber-proxy", tempel daftar baru, "Pasang proxy". Proxy tiap profil harus berganti sesuai urutan dan login tidak hilang. Lalu "Aksi" → "Tutup semua tab": jumlah tab profil terpilih menjadi 0.
 
 ## 3. Memori dan proses WebView
 
@@ -103,6 +103,8 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 10. **Bilah bawah (0.14.1).** Bilah bawah berisi empat tombol: Baru, Massal, Cek proxy, Pengaturan. Tidak ada yang terpotong, dan ikon roda gigi terlihat jelas di mode terang dan gelap. Pengaturan membuka lembar berisi Ekspor cadangan, Impor cadangan, Cadangan otomatis, Penyimpanan, dan Kelola grup; coba tiap barisnya sekali. Di kanan atas hanya ada tombol centang (pilih banyak).
 
 11. **Unduhan yang ditolak situs (0.14.2).** Di GitHub: Settings → Password and authentication → Recovery codes → View → Download. Yang diharapkan: `github-recovery-codes.txt` tersimpan dan isinya kode yang sama dengan di layar. Di 0.14.1 langkah ini gagal dengan "server menjawab 404". Kalau masih gagal, catat pesan galatnya persis. Coba juga satu unduhan biasa (gambar atau PDF) untuk memastikan jalur lama tidak terganggu.
+
+12. **Atur proxy massal (0.15.0).** Siapkan beberapa profil tanpa proxy dan beberapa ber-proxy. "Massal" → "Atur proxy": keterangan di bawah kotak harus menyebut jumlah profil tanpa proxy yang benar. Tempel 2 proxy, "Pasang proxy": hanya profil tanpa proxy yang terisi, bergiliran; profil lain tidak berubah. Ulangi dengan "Ber-proxy" (ganti) dan cek satu profil benar-benar keluar lewat proxy barunya. Terakhir "Hapus proxy": harus ada pertanyaan dulu, lalu profil itu tampil tanpa proxy dan membuka situs dengan IP ponsel. Coba juga dengan pencarian atau grup aktif: hanya profil yang tampil yang boleh berubah. Nilai apakah lembarnya nyaman di layar ponsel saat papan ketik muncul.
 
 ## Yang perlu dilaporkan
 
