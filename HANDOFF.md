@@ -109,6 +109,10 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Perubahan 0.15.1
+
+Permintaan pemilik: bisa memilih profil mana yang proxynya dipasang, diganti, atau dihapus. Lembar "Atur proxy" mendapat tautan **Pilih profil sendiri** (hanya saat tidak sedang memilih). Tautan itu menutup lembar dan memulai mode pilih dengan `pickingProxy = true`: bilah bawahnya `proxyPickBar` (Pilih semua, Atur proxy, Batal) menggantikan `pickBar`, jadi Hapus profil tidak ada di dekat jari. **Atur proxy** di bilah itu membuka `proxySheet(pickedInOrder())`, berjudul "Atur proxy N profil". `stopPicking` mengembalikan `pickingProxy` ke false. Daftar utama dipakai sebagai pemilih supaya pencarian, saringan, dan grup tetap berlaku untuk ribuan profil; tidak ada daftar centang kedua.
+
 ## Perubahan 0.15.0
 
 Permintaan pemilik: pasang proxy massal ke profil lama yang tanpa proxy, ganti massal, dan hapus massal, dengan UI ringkas. Lembar "Ganti proxy" lama diganti satu lembar `MainActivity.proxySheet(ids)`: pemilih sasaran (Tanpa proxy / Ber-proxy / Semua, dihitung dari `Db.proxied()` terhadap `ids`), satu kotak daftar, **Pasang proxy** (`Bulk.spread` + `Db.setProxies`, sama seperti dulu) dan **Hapus proxy** (`setProxies` dengan proxy kosong, setelah konfirmasi). Sasaran awal "Tanpa proxy" bila ada, kalau tidak "Ber-proxy". Dua pintu masuk: bilah bawah **Massal** kini membuka menu dua pilihan (`bulkMenu`: Buat banyak profil, Atur proxy) dan memakai `db.ids(filter, show)`, yaitu profil yang sedang tampil; **Aksi** di mode pilih memakai profil yang dicentang. Tidak ada perubahan skema. Hapus proxy mengosongkan kolom `proxy` (bukan sekadar mematikan sakelar), jadi profil itu tersambung langsung; `setProxies` ikut mengosongkan zona waktu dan hasil cek.

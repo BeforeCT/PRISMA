@@ -106,6 +106,8 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 
 12. **Atur proxy massal (0.15.0).** Siapkan beberapa profil tanpa proxy dan beberapa ber-proxy. "Massal" → "Atur proxy": keterangan di bawah kotak harus menyebut jumlah profil tanpa proxy yang benar. Tempel 2 proxy, "Pasang proxy": hanya profil tanpa proxy yang terisi, bergiliran; profil lain tidak berubah. Ulangi dengan "Ber-proxy" (ganti) dan cek satu profil benar-benar keluar lewat proxy barunya. Terakhir "Hapus proxy": harus ada pertanyaan dulu, lalu profil itu tampil tanpa proxy dan membuka situs dengan IP ponsel. Coba juga dengan pencarian atau grup aktif: hanya profil yang tampil yang boleh berubah. Nilai apakah lembarnya nyaman di layar ponsel saat papan ketik muncul.
 
+13. **Pilih profil sendiri untuk proxy (0.15.1).** "Massal" → "Atur proxy" → "Pilih profil sendiri". Bilah bawah harus berisi Pilih semua, Atur proxy, Batal. Centang tiga profil, "Atur proxy": judul lembar "Atur proxy 3 profil". Pasang, ganti, lalu hapus proxy; hanya tiga profil itu yang boleh berubah. Tombol kembali ponsel saat memilih harus keluar dari mode pilih.
+
 ## Yang perlu dilaporkan
 
 Nomor langkah yang gagal, apa yang terlihat, laporan crash kalau ada, dan angka dari langkah 2.1, 3.4, 4.3, dan 6.1.

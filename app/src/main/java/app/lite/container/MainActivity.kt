@@ -50,9 +50,12 @@ class MainActivity : Activity() {
     private val toggled = HashMap<Long, Boolean>()
     /** True while rows are being ticked for deletion instead of opened. */
     private var picking = false
+    /** Picking was started from "Atur proxy", to choose the profiles whose proxies change. */
+    private var pickingProxy = false
     private val picked = HashSet<Long>()
     private lateinit var bar: View
     private lateinit var pickBar: View
+    private lateinit var proxyPickBar: View
 
     /** The profile opened most recently, marked in the list; 0 when none has been opened. */
     private var latest = 0L
@@ -221,6 +224,11 @@ class MainActivity : Activity() {
             barItem(Glyph.Close, "Hapus", pal.red) { deletePicked() },
             barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
         ).apply { visibility = View.GONE }
+        proxyPickBar = glassBar(
+            barItem(Glyph.List, "Pilih semua") { pickAll() },
+            barItem(Glyph.Shield, "Atur proxy") { pickedProxies() },
+            barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
+        ).apply { visibility = View.GONE }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // Takes the initial focus so the search field does not open the keyboard.
@@ -247,6 +255,7 @@ class MainActivity : Activity() {
             addView(content, FrameLayout.LayoutParams(-1, -1))
             addView(bar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
             addView(pickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
+            addView(proxyPickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
         })
         emptyTrash()
         CrashLog.take(this)?.let { report ->
@@ -303,6 +312,7 @@ class MainActivity : Activity() {
         val total = db.count()
         header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"
         header.subtitleView.text = when {
+            picking && pickingProxy -> "Ketuk profil yang proxynya mau diatur, lalu Atur proxy."
             picking -> "Ketuk profil untuk memilih. Pilih semua mengikuti pencarian."
             total == 0L -> "Tiap profil punya cookie dan proxy sendiri"
             filter.isBlank() && show.only == Show.Only.All && show.group == Show.ALL -> "$total profil"
@@ -326,13 +336,15 @@ class MainActivity : Activity() {
 
     private fun stopPicking() {
         picking = false
+        pickingProxy = false
         picked.clear()
         showPicking()
     }
 
     private fun showPicking() {
         bar.visibility = if (picking) View.GONE else View.VISIBLE
-        pickBar.visibility = if (picking) View.VISIBLE else View.GONE
+        pickBar.visibility = if (picking && !pickingProxy) View.VISIBLE else View.GONE
+        proxyPickBar.visibility = if (picking && pickingProxy) View.VISIBLE else View.GONE
         reload()
     }
 
@@ -557,6 +569,12 @@ class MainActivity : Activity() {
 
     // ---- things done to the ticked profiles ------------------------------------------------------
 
+    /** "Atur proxy" on the bar while profiles are being picked for it. */
+    private fun pickedProxies() {
+        val ids = pickedInOrder()
+        if (ids.isEmpty()) toast("Belum ada profil yang dipilih") else proxySheet(ids)
+    }
+
     /** The ticked profiles in the order the list shows them. */
     private fun pickedInOrder(): List<Long> {
         val shown = db.ids(filter, show)
@@ -626,9 +644,20 @@ class MainActivity : Activity() {
         }
         describe()
         fun finished() = if (picking) stopPicking() else reload()
-        val sheet = Sheet(this, "Atur proxy")
+        val sheet = Sheet(this, if (picking) "Atur proxy ${ids.size} profil" else "Atur proxy")
         sheet.add(segmented(listOf("Tanpa proxy", "Ber-proxy", "Semua"), target) { target = it; describe() }, 0)
             .add(lines).add(note, 0).add(error, 0)
+        // Without ticked profiles the sheet works on everything the list shows; this narrows it to chosen ones.
+        if (!picking) sheet.add(text("Pilih profil sendiri", Type.Body, pal.tint).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(12), dp(4), dp(4))
+            setOnClickListener {
+                sheet.dismiss()
+                pickingProxy = true
+                startPicking(null)
+            }
+        }, 0)
+        sheet
             .action("Pasang proxy", keepOpen = true) {
                 val chosen = groups[target]
                 val n = chosen.size

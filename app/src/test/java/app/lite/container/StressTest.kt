@@ -165,6 +165,37 @@ class StressTest {
         idle()
         assertTrue(db.proxied().isEmpty())
         assertTrue("picking ends when the work is done", texts(content(main)).none { it.endsWith("dipilih") })
+
+        // Choosing the profiles from the sheet itself: tick two, and only those two change.
+        open()
+        tap(sheet(), "Pilih profil sendiri")
+        assertTrue(texts(content(main)).toString(), texts(content(main)).contains("0 dipilih"))
+        assertTrue("the other actions stay out of the way", texts(content(main)).none { it == "Aksi" || it == "Hapus" })
+        tap(content(main), "Atur proxy")
+        assertEquals("nothing ticked, nothing to open", null, dialog())
+        val rows = all(content(main), android.widget.ListView::class.java).single()
+        val two = listOf(1, 3).map { rows.adapter.getItemId(it) }
+        listOf(1, 3).forEach { rows.onItemClickListener!!.onItemClick(rows, null, it, rows.adapter.getItemId(it)) }
+        idle()
+        assertTrue(texts(content(main)).contains("2 dipilih"))
+        tap(content(main), "Atur proxy")
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Atur proxy 2 profil"))
+        assertTrue("already choosing, so no second way in", texts(sheet()).none { it == "Pilih profil sendiri" })
+        note("2 profil tanpa proxy")
+        paste("http://pilihan.example:3128")
+        tap(sheet(), "Pasang proxy")
+        idle()
+        assertEquals(two.toSet(), db.proxied())
+        assertEquals(setOf("http://pilihan.example:3128"), proxies(two).toSet())
+        assertTrue(texts(content(main)).none { it.endsWith("dipilih") })
+        // Leaving with Batal puts the usual bar back, and the next "Pilih banyak" is the ordinary one.
+        open()
+        tap(sheet(), "Pilih profil sendiri")
+        tap(content(main), "Batal")
+        assertTrue(texts(content(main)).containsAll(listOf("Baru", "Massal")))
+        all(content(main), View::class.java).first { it.contentDescription?.toString() == "Pilih banyak" }.performClick()
+        idle()
+        assertTrue(texts(content(main)).containsAll(listOf("Aksi", "Hapus")))
     }
 
     // ---- helpers ------------------------------------------------------------------------------
