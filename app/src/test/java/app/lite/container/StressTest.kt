@@ -198,6 +198,90 @@ class StressTest {
         assertTrue(texts(content(main)).containsAll(listOf("Aksi", "Hapus")))
     }
 
+    @Test
+    fun startPagesOfManyProfilesAreChanged() {
+        val db = Db.get(ctx)
+        val toko = (1..3).map { db.insert("Toko $it", "", home = "https://lama$it.example") }
+        val lain = (1..2).map { db.insert("Lain $it", "") }
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        fun homes(ids: List<Long>) = ids.map { db.profile(it)!!.home }
+        fun open() {
+            tap(content(main), "Massal")
+            tap(sheet(), "Ubah halaman awal")
+        }
+        fun type(s: String) = all(sheet(), EditText::class.java).single().setText(s)
+
+        // Every profile the list shows.
+        open()
+        assertTrue(texts(sheet()).toString(), texts(sheet()).any { it.startsWith("5 profil akan memakai halaman awal ini.") })
+        type("contoh .com")
+        tap(sheet(), "Terapkan")
+        assertTrue(texts(sheet()).contains("Alamat tidak boleh berisi spasi."))
+        assertEquals(listOf("https://lama1.example", "https://lama2.example", "https://lama3.example", "", ""), homes(toko + lain))
+        type("  contoh.com/masuk ")
+        tap(sheet(), "Terapkan")
+        idle()
+        assertEquals(List(5) { "https://contoh.com/masuk" }, homes(toko + lain))
+        assertEquals(null, dialog())
+
+        // Only what the search shows; an address with its own scheme is kept as typed.
+        all(content(main), EditText::class.java).first().setText("Toko")
+        idle()
+        open()
+        assertTrue(texts(sheet()).any { it.startsWith("3 profil akan") })
+        type("http://toko.example:8080/a?b=1")
+        tap(sheet(), "Terapkan")
+        idle()
+        assertEquals(List(3) { "http://toko.example:8080/a?b=1" } + List(2) { "https://contoh.com/masuk" }, homes(toko + lain))
+        // An empty field asks first; backing out changes nothing.
+        open()
+        tap(sheet(), "Terapkan")
+        assertTrue(texts(sheet()).contains("Kembalikan halaman awal 3 profil ke bawaan?"))
+        dialog()!!.dismiss()
+        idle()
+        assertEquals(List(3) { "http://toko.example:8080/a?b=1" }, homes(toko))
+        open()
+        tap(sheet(), "Terapkan")
+        tap(sheet(), "Kembalikan")
+        idle()
+        assertEquals(List(3) { "" } + List(2) { "https://contoh.com/masuk" }, homes(toko + lain))
+
+        // Chosen profiles: from the sheet, tick one, and only that one changes.
+        all(content(main), EditText::class.java).first().setText("")
+        idle()
+        open()
+        tap(sheet(), "Pilih profil sendiri")
+        assertTrue("the other actions stay out of the way", texts(content(main)).none { it == "Aksi" || it == "Hapus" || it == "Atur proxy" })
+        tap(content(main), "Halaman awal")
+        assertEquals("nothing ticked, nothing to open", null, dialog())
+        val rows = all(content(main), android.widget.ListView::class.java).single()
+        val one = rows.adapter.getItemId(2)
+        rows.onItemClickListener!!.onItemClick(rows, null, 2, one)
+        idle()
+        tap(content(main), "Halaman awal")
+        assertTrue(texts(sheet()).toString(), texts(sheet()).contains("Halaman awal 1 profil"))
+        assertTrue(texts(sheet()).none { it == "Pilih profil sendiri" })
+        type("satu.example")
+        tap(sheet(), "Terapkan")
+        idle()
+        assertEquals("https://satu.example", db.profile(one)!!.home)
+        assertEquals(4, homes(toko + lain).count { it != "https://satu.example" })
+        assertTrue("picking ends when the work is done", texts(content(main)).containsAll(listOf("Baru", "Massal")))
+
+        // And from the ordinary "Pilih banyak".
+        all(content(main), View::class.java).first { it.contentDescription?.toString() == "Pilih banyak" }.performClick()
+        idle()
+        tap(content(main), "Pilih semua")
+        tap(content(main), "Aksi")
+        tap(sheet(), "Ubah halaman awal")
+        assertTrue(texts(sheet()).contains("Halaman awal 5 profil"))
+        type("semua.example")
+        tap(sheet(), "Terapkan")
+        idle()
+        assertEquals(List(5) { "https://semua.example" }, homes(toko + lain))
+    }
+
     // ---- helpers ------------------------------------------------------------------------------
 
     private fun idle() = Monkey.idle()

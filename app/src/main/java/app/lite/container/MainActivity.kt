@@ -50,12 +50,14 @@ class MainActivity : Activity() {
     private val toggled = HashMap<Long, Boolean>()
     /** True while rows are being ticked for deletion instead of opened. */
     private var picking = false
-    /** Picking was started from "Atur proxy", to choose the profiles whose proxies change. */
-    private var pickingProxy = false
+    /** What picking was started for from a bulk sheet; null for the ordinary "Pilih banyak". */
+    private var pickFor: PickFor? = null
+    private enum class PickFor { Proxy, Home }
     private val picked = HashSet<Long>()
     private lateinit var bar: View
     private lateinit var pickBar: View
     private lateinit var proxyPickBar: View
+    private lateinit var homePickBar: View
 
     /** The profile opened most recently, marked in the list; 0 when none has been opened. */
     private var latest = 0L
@@ -229,6 +231,11 @@ class MainActivity : Activity() {
             barItem(Glyph.Shield, "Atur proxy") { pickedProxies() },
             barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
         ).apply { visibility = View.GONE }
+        homePickBar = glassBar(
+            barItem(Glyph.List, "Pilih semua") { pickAll() },
+            barItem(Glyph.Globe, "Halaman awal") { pickedHomes() },
+            barItem(Glyph.Back, "Batal", pal.label2) { stopPicking() },
+        ).apply { visibility = View.GONE }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // Takes the initial focus so the search field does not open the keyboard.
@@ -256,6 +263,7 @@ class MainActivity : Activity() {
             addView(bar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
             addView(pickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
             addView(proxyPickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
+            addView(homePickBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(18)) })
         })
         emptyTrash()
         CrashLog.take(this)?.let { report ->
@@ -312,7 +320,8 @@ class MainActivity : Activity() {
         val total = db.count()
         header.titleView.text = if (picking) "${picked.size} dipilih" else "Profil"
         header.subtitleView.text = when {
-            picking && pickingProxy -> "Ketuk profil yang proxynya mau diatur, lalu Atur proxy."
+            picking && pickFor == PickFor.Proxy -> "Ketuk profil yang proxynya mau diatur, lalu Atur proxy."
+            picking && pickFor == PickFor.Home -> "Ketuk profil yang halaman awalnya mau diubah, lalu Halaman awal."
             picking -> "Ketuk profil untuk memilih. Pilih semua mengikuti pencarian."
             total == 0L -> "Tiap profil punya cookie dan proxy sendiri"
             filter.isBlank() && show.only == Show.Only.All && show.group == Show.ALL -> "$total profil"
@@ -336,15 +345,16 @@ class MainActivity : Activity() {
 
     private fun stopPicking() {
         picking = false
-        pickingProxy = false
+        pickFor = null
         picked.clear()
         showPicking()
     }
 
     private fun showPicking() {
         bar.visibility = if (picking) View.GONE else View.VISIBLE
-        pickBar.visibility = if (picking && !pickingProxy) View.VISIBLE else View.GONE
-        proxyPickBar.visibility = if (picking && pickingProxy) View.VISIBLE else View.GONE
+        pickBar.visibility = if (picking && pickFor == null) View.VISIBLE else View.GONE
+        proxyPickBar.visibility = if (picking && pickFor == PickFor.Proxy) View.VISIBLE else View.GONE
+        homePickBar.visibility = if (picking && pickFor == PickFor.Home) View.VISIBLE else View.GONE
         reload()
     }
 
@@ -591,6 +601,7 @@ class MainActivity : Activity() {
         actionSheet("${ids.size} profil dipilih", null, listOf(
             Choice("Cek proxy") { checkProxies(ids) },
             Choice("Atur proxy") { proxySheet(ids) },
+            Choice("Ubah halaman awal") { homeSheet(ids) },
             Choice("Pindahkan ke grup") { assignGroup(ids) },
             Choice("Tutup semua tab") { closeTabs(ids) },
         ))
@@ -616,7 +627,61 @@ class MainActivity : Activity() {
     private fun bulkMenu() = actionSheet("Massal", null, listOf(
         Choice("Buat banyak profil") { bulkAdd() },
         Choice("Atur proxy") { proxySheet(db.ids(filter, show)) },
+        Choice("Ubah halaman awal") { homeSheet(db.ids(filter, show)) },
     ))
+
+    /** "Halaman awal" on the bar while profiles are being picked for it. */
+    private fun pickedHomes() {
+        val ids = pickedInOrder()
+        if (ids.isEmpty()) toast("Belum ada profil yang dipilih") else homeSheet(ids)
+    }
+
+    /** One start page for many profiles that already exist. */
+    private fun homeSheet(ids: List<Long>) {
+        if (ids.isEmpty()) {
+            toast("Tidak ada profil di daftar")
+            return
+        }
+        val n = ids.size
+        val url = field("Contoh: google.com", "")
+        val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
+        val sheet = Sheet(this, if (picking) "Halaman awal $n profil" else "Ubah halaman awal")
+        sheet.add(url, 0)
+            .add(text("$n profil akan memakai halaman awal ini. Kosongkan untuk kembali ke halaman awal bawaan. Tab yang sudah tersimpan tidak berubah.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(8), dp(4), 0); setLineSpacing(dpf(2f), 1f)
+            }, 0)
+            .add(error, 0)
+        if (!picking) sheet.add(text("Pilih profil sendiri", Type.Body, pal.tint).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(12), dp(4), dp(4))
+            setOnClickListener {
+                sheet.dismiss()
+                pickFor = PickFor.Home
+                startPicking(null)
+            }
+        }, 0)
+        fun save(home: String) {
+            try {
+                db.setHomes(ids, home)
+            } catch (_: android.database.sqlite.SQLiteException) {
+                error.text = "Tidak bisa menyimpan. Periksa sisa penyimpanan perangkat. Tidak ada yang diubah."
+                return
+            }
+            sheet.dismiss()
+            if (picking) stopPicking() else reload()
+            toast(if (home.isEmpty()) "Halaman awal $n profil kembali ke bawaan" else "Halaman awal $n profil diubah")
+        }
+        sheet.action("Terapkan", keepOpen = true) {
+            val typed = url.text.toString().trim()
+            val home = Bulk.home(typed)
+            when {
+                typed.any { it.isWhitespace() } -> error.text = "Alamat tidak boleh berisi spasi."
+                // An empty field is easy to send by accident, and it would wipe every start page chosen.
+                home.isEmpty() -> confirm("Kembalikan halaman awal $n profil ke bawaan?", "Halaman awal yang sekarang dipakai profil itu dihapus.", "Kembalikan", destructive = true) { save("") }
+                else -> save(home)
+            }
+        }.cancel().show()
+    }
 
     /**
      * One sheet for the proxies of profiles that already exist: give them to those without one,
@@ -653,7 +718,7 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(12), dp(4), dp(4))
             setOnClickListener {
                 sheet.dismiss()
-                pickingProxy = true
+                pickFor = PickFor.Proxy
                 startPicking(null)
             }
         }, 0)

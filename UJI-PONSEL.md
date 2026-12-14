@@ -108,6 +108,9 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 
 13. **Pilih profil sendiri untuk proxy (0.15.1).** "Massal" → "Atur proxy" → "Pilih profil sendiri". Bilah bawah harus berisi Pilih semua, Atur proxy, Batal. Centang tiga profil, "Atur proxy": judul lembar "Atur proxy 3 profil". Pasang, ganti, lalu hapus proxy; hanya tiga profil itu yang boleh berubah. Tombol kembali ponsel saat memilih harus keluar dari mode pilih.
 
+14. **Nama dan folder unduhan (0.16.0).** Unduh satu berkas. Di lembar "Unduh berkas?" ganti namanya, lalu "Unduh": berkas harus tersimpan dengan nama itu di `Download/Prisma`. Unduh lagi, ketuk "Simpan ke" → "Pilih folder lain", pilih folder (misalnya `Documents`), lalu "Unduh": berkas harus muncul di folder itu, dan dari lembar Unduhan harus bisa dibuka. Unduhan berikutnya harus langsung menawarkan folder yang sama. Coba juga nama tanpa ekstensi (ekstensi asli harus tetap ada), unduhan blob (misalnya ekspor dari sebuah situs), dan "Kembali ke Download/Prisma". Laporkan kalau nama berkas di folder pilihan mendapat ekstensi ganda.
+15. **Halaman awal massal (0.16.0).** "Massal" → "Ubah halaman awal", isi `google.com`, "Terapkan". Buka profil yang belum punya tab: harus membuka alamat itu. Profil yang punya tab tersimpan tetap membuka tabnya. Ulangi dengan "Pilih profil sendiri".
+
 ## Yang perlu dilaporkan
 
 Nomor langkah yang gagal, apa yang terlihat, laporan crash kalau ada, dan angka dari langkah 2.1, 3.4, 4.3, dan 6.1.

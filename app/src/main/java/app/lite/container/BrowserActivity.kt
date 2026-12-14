@@ -511,6 +511,9 @@ class BrowserActivity : Activity() {
 
     // ---- downloads ----------------------------------------------------------------------
 
+    /** Refreshes the folder line of the download question that is open, after the folder changed. */
+    private var onFolder: (() -> Unit)? = null
+
     private fun askDownload(tab: Tab, url: String, userAgent: String?, disposition: String?, mime: String?, length: Long) {
         if (destroyed) return
         val w = tab.web ?: return
@@ -542,7 +545,16 @@ class BrowserActivity : Activity() {
             Downloads.size(length).takeIf { length > 0 },
             route,
         ).joinToString("  ·  ")
-        Sheet(this, "Unduh berkas?", "$name\n$details").action("Unduh") {
+        val nameField = field("Nama berkas", name)
+        val folder = text("", Type.Body, pal.tint).apply { setPadding(dp(4), dp(12), dp(4), dp(2)) }
+        val showFolder = { folder.text = "Simpan ke: ${Downloads.place(this)}" }
+        showFolder()
+        onFolder = showFolder
+        folder.setOnClickListener { chooseFolder() }
+        Sheet(this, "Unduh berkas?", details).add(caption("Nama berkas"), 4).add(nameField, 0).add(folder, 0).action("Unduh") {
+            val chosen = Downloads.named(nameField.text.toString(), name)
+            // Only a name the user changed is forced; otherwise the server may still give a better one.
+            val fixed = chosen.takeIf { it != name }
             when {
                 web -> {
                     // A site can refuse the app's own request for a file it serves to its page. The page then fetches it.
@@ -554,20 +566,20 @@ class BrowserActivity : Activity() {
                         }
                     }
                     val page = tab.web
-                    if (page == null) Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar)
+                    if (page == null) Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar, name = fixed)
                     else page.evaluateJavascript(Downloads.postedScript(url)) { posted ->
                         if (destroyed) return@evaluateJavascript
                         val still = tab.web
                         if (posted == "true" && still != null) {
                             // The file is the answer to a form the page sent with POST; asking for it with GET would get another answer.
-                            val (token, _) = Downloads.expect(profile.id, name)
+                            val (token, _) = Downloads.expect(profile.id, chosen)
                             still.evaluateJavascript(Downloads.pageScript(url, token), null)
-                        } else Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar, viaPage)
+                        } else Downloads.start(this, profile.id, url, port, ua, referer, disposition, mime, store?.jar, viaPage, fixed)
                     }
                 }
-                url.startsWith("data:") -> Downloads.saveData(this, profile.id, url, null)
+                url.startsWith("data:") -> Downloads.saveData(this, profile.id, url, fixed)
                 url.startsWith("blob:") && tab.web != null -> {
-                    val (token, _) = Downloads.expect(profile.id, name)
+                    val (token, _) = Downloads.expect(profile.id, chosen)
                     tab.web?.evaluateJavascript(Downloads.blobScript(url, token), null)
                 }
                 else -> {
@@ -575,8 +587,25 @@ class BrowserActivity : Activity() {
                     return@action
                 }
             }
-            toast("Mengunduh ke ${Downloads.where}")
+            toast("Mengunduh ke ${Downloads.place(this)}")
         }.cancel().show()
+    }
+
+    /** Lets the user send downloads to another folder, or back to the usual one. The choice is remembered. */
+    private fun chooseFolder() {
+        val choices = arrayListOf(Choice("Pilih folder lain") {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(TREE_FLAGS), REQ_FOLDER)
+            } catch (_: android.content.ActivityNotFoundException) {
+                toast("Tidak ada aplikasi pemilih folder di perangkat ini.")
+            }
+        })
+        if (Downloads.tree(this).isNotEmpty()) choices.add(Choice("Kembali ke ${Downloads.where}") {
+            Downloads.setTree(this, "")
+            onFolder?.invoke()
+        })
+        actionSheet("Simpan unduhan ke", "Sekarang: ${Downloads.place(this)}. Pilihan ini diingat untuk unduhan berikutnya di semua profil.", choices)
     }
 
     private fun openDownload(d: Download) {
@@ -586,7 +615,7 @@ class BrowserActivity : Activity() {
                 Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             )
         } catch (_: Exception) {
-            notice("Tidak ada aplikasi pembuka", "Berkas tersimpan sebagai ${d.name} di ${Downloads.where}. Buka lewat aplikasi File.")
+            notice("Tidak ada aplikasi pembuka", "Berkas tersimpan sebagai ${d.name} di folder unduhan (${Downloads.place(this)}). Buka lewat aplikasi File.")
         }
     }
 
@@ -594,7 +623,7 @@ class BrowserActivity : Activity() {
         val p = pal
         // The newest ones; a sheet with thousands of rows would freeze the screen.
         val mine = Downloads.items.filter { it.pid == profile.id }.take(MAX_SHEET_ROWS)
-        val sheet = Sheet(this, "Unduhan", if (mine.isEmpty()) "Belum ada unduhan di sesi ini. Berkas yang sudah diunduh ada di ${Downloads.where}." else null)
+        val sheet = Sheet(this, "Unduhan", if (mine.isEmpty()) "Belum ada unduhan di sesi ini. Berkas yang sudah diunduh ada di ${Downloads.place(this)}." else null)
         val lines = ArrayList<Pair<Download, TextView>>()
         if (mine.isNotEmpty()) {
             val group = LinearLayout(this).apply {
@@ -1119,6 +1148,17 @@ class BrowserActivity : Activity() {
             fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data))
             fileCallback = null
         }
+        if (req == REQ_FOLDER && res == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                toast("Folder itu tidak mengizinkan penyimpanan. Pilih folder lain.")
+                return
+            }
+            Downloads.setTree(this, uri.toString())
+            onFolder?.invoke()
+        }
     }
 
     /**
@@ -1172,6 +1212,8 @@ class BrowserActivity : Activity() {
         /** Browser screens alive in this process. While there is one, WebView may be writing its files. */
         val open = java.util.concurrent.atomic.AtomicInteger(0)
         private const val REQ_FILE = 20
+        private const val REQ_FOLDER = 21
+        private const val TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         /** How long opening a profile waits for the proxy to say where it is. */
         private const val ZONE_TIMEOUT_MS = 8000
         private const val MAX_SEEN_HOSTS = 5000

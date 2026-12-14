@@ -557,6 +557,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         }
     }
 
+    /** Gives profiles the start page [home], "" for the default one; all or none. */
+    fun setHomes(ids: List<Long>, home: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val st = db.compileStatement("UPDATE profiles SET home = ?1 WHERE _id = ?2")
+            for (id in ids) {
+                st.bindString(1, home.take(MAX_URL))
+                st.bindLong(2, id)
+                st.executeUpdateDelete()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** The profiles that have a proxy, switched on or not. */
     fun proxied(): HashSet<Long> = readableDatabase.rawQuery("SELECT _id FROM profiles WHERE proxy <> ''", null).use { c ->
         HashSet<Long>(c.count * 2).apply { while (c.moveToNext()) add(c.getLong(0)) }

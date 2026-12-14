@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -300,6 +301,102 @@ class DownloadTest {
         java.io.File(out, "posted.js").writeText(Downloads.postedScript("https://site.example/export"))
         java.io.File(out, "blob.js").writeText(Downloads.blobScript("blob:https://site.example/1", "TOKEN"))
         assertTrue(Downloads.pageScript("https://a.example/\"+alert(1)+\"", "t").contains("\\\"+alert(1)+\\\""))
+    }
+
+    /** A folder as the system's folder picker hands one out: files are made, written and removed through it. */
+    class FakeDocs : android.content.ContentProvider() {
+        companion object {
+            val made = ArrayList<String>()
+            val deleted = ArrayList<String>()
+            val files = HashMap<String, ByteArrayOutputStream>()
+            @Volatile var refuse = false
+        }
+
+        override fun onCreate() = true
+        override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle? {
+            @Suppress("DEPRECATION")
+            val uri = extras!!.getParcelable<Uri>("uri")!!
+            if (method.endsWith("createDocument")) {
+                if (refuse) throw SecurityException("permission was taken away")
+                val name = extras.getString(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)!!
+                val doc = android.provider.DocumentsContract.buildDocumentUriUsingTree(uri, android.provider.DocumentsContract.getDocumentId(uri) + "/" + name)
+                made.add(name + " as " + extras.getString(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE))
+                val out = ByteArrayOutputStream()
+                files[name] = out
+                org.robolectric.Shadows.shadowOf(context!!.contentResolver).registerOutputStream(doc, out)
+                return android.os.Bundle().apply { putParcelable("uri", doc) }
+            }
+            if (method.endsWith("deleteDocument")) {
+                deleted.add(android.provider.DocumentsContract.getDocumentId(uri).substringAfterLast('/'))
+                return android.os.Bundle()
+            }
+            return null
+        }
+
+        override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): android.database.Cursor? = null
+        override fun getType(u: Uri): String? = null
+        override fun insert(u: Uri, v: android.content.ContentValues?): Uri? = null
+        override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
+        override fun update(u: Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+    }
+
+    @Test
+    fun theUserCanNameTheFileAndChooseItsFolder() {
+        // The name typed in the question.
+        assertEquals("laporan akhir.pdf", Downloads.named("  laporan akhir.pdf ", "x.pdf"))
+        assertEquals("a name without an extension keeps the suggested one", "laporan.pdf", Downloads.named("laporan", "x.pdf"))
+        assertEquals("the user may change the extension", "kode.md", Downloads.named("kode.md", "github-recovery-codes.txt"))
+        assertEquals("an empty name falls back", "x.pdf", Downloads.named("   ", "x.pdf"))
+        assertEquals("a_b_c.txt", Downloads.named("a/b\\c", "x.txt"))
+        assertEquals("no way out of the folder", "_.._etc_passwd", Downloads.named("/../etc/passwd", "x.txt"))
+        assertEquals("unduhan", Downloads.named("unduhan", "tanpa-ekstensi"))
+        assertTrue(Downloads.named("n".repeat(500), "x.pdf").let { it.length <= 120 && it.endsWith(".pdf") })
+        // A typed name is kept even when the server suggests another; without one the server's name is used.
+        val typed = Download(1, 1, "pilihan saya.txt")
+        Downloads.fetch(ctx, typed, url("/files/real"), 0, null, null, null, null, null, keepName = true)
+        assertEquals(Download.State.Done, typed.state)
+        assertEquals("pilihan saya.txt", saved.single().name)
+        val asIs = Download(2, 1, "tebakan.bin")
+        Downloads.fetch(ctx, asIs, url("/files/real"), 0, null, null, null, null, null)
+        assertEquals("daftar proxy.txt", saved[1].name)
+
+        // The folder: the usual one until the user picks another.
+        Downloads.setTree(ctx, "")
+        assertEquals(Downloads.where, Downloads.place(ctx))
+        Robolectric.buildContentProvider(FakeDocs::class.java).create("docs.test")
+        FakeDocs.made.clear(); FakeDocs.deleted.clear(); FakeDocs.files.clear(); FakeDocs.refuse = false
+        val tree = android.provider.DocumentsContract.buildTreeDocumentUri("docs.test", "primary:Dokumen/Kerja")
+        Downloads.setTree(ctx, tree.toString())
+        assertEquals("Dokumen/Kerja", Downloads.place(ctx))
+        val body = "isi berkas".toByteArray()
+        val t = Downloads.publicTarget(ctx, "laporan.pdf")
+        t.out.write(body)
+        t.out.close()
+        assertEquals("the file keeps the name asked for", listOf("laporan.pdf as application/octet-stream"), FakeDocs.made)
+        assertArrayEquals(body, FakeDocs.files["laporan.pdf"]!!.toByteArray())
+        assertEquals("primary:Dokumen/Kerja/laporan.pdf", android.provider.DocumentsContract.getDocumentId(t.commit()))
+        assertTrue(FakeDocs.deleted.isEmpty())
+        // A download that fails or is cancelled leaves nothing in the chosen folder.
+        Downloads.targets = Downloads::publicTarget
+        val cut = Download(3, 1, "x")
+        Downloads.fetch(ctx, cut, url("/short"), 0, null, null, null, null, null)
+        assertEquals(Download.State.Failed, cut.state)
+        assertEquals(listOf(cut.name), FakeDocs.deleted)
+        // A whole download into the chosen folder.
+        val whole = Download(4, 1, "x")
+        Downloads.fetch(ctx, whole, url("/files/real"), 0, null, null, null, null, null)
+        assertEquals(Download.State.Done, whole.state)
+        assertArrayEquals(origin.file, FakeDocs.files["daftar proxy.txt"]!!.toByteArray())
+        assertEquals("primary:Dokumen/Kerja/daftar proxy.txt", android.provider.DocumentsContract.getDocumentId(whole.uri))
+        // The folder stopped being writable: the download says so, and does not go somewhere else quietly.
+        FakeDocs.refuse = true
+        val refused = Download(5, 1, "x")
+        Downloads.fetch(ctx, refused, url("/files/real"), 0, null, null, null, null, null)
+        assertEquals(Download.State.Failed, refused.state)
+        assertEquals("folder unduhan tidak bisa dipakai, pilih folder lagi saat mengunduh", refused.error)
+        // Back to the usual folder.
+        Downloads.setTree(ctx, "")
+        assertEquals(Downloads.where, Downloads.place(ctx))
     }
 
     @Test

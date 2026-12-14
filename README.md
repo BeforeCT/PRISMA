@@ -62,6 +62,7 @@ Tiga hal yang dijaga sejak awal:
 - **Grup berwarna:** label di samping nama profil, dengan saringan per grup. Grup ikut cadangan dan berkas satu-profil.
 - **Cek proxy massal:** tombol **Cek proxy** mengecek proxy semua profil yang sedang tampil, delapan sekaligus. Hasilnya tertulis di depan proxy tiap profil: `ID · 320 ms`, `Lambat · US · 4,2 dtk` (3 detik atau lebih), atau `Tidak tersambung` dengan titik merah. Hasil dihapus begitu proxy profil itu diganti.
 - **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, atur proxy, pindahkan ke grup, atau tutup semua tab.
+- **Halaman awal massal:** **Massal** → **Ubah halaman awal** memberi satu halaman awal ke semua profil yang tampil, atau ke profil yang dipilih lewat **Pilih profil sendiri**. Kosongkan untuk kembali ke halaman awal bawaan. Tab yang sudah tersimpan tidak berubah.
 - **Atur proxy massal:** satu lembar untuk memasang proxy ke profil yang belum punya, mengganti proxy profil yang sudah punya, atau menghapusnya. Pilih sasaran (**Tanpa proxy**, **Ber-proxy**, **Semua**), tempel daftar, lalu **Pasang proxy**; daftar dibagikan berurutan dan dipakai bergiliran bila kurang. **Hapus proxy** meminta konfirmasi. Dibuka dari **Massal** → **Atur proxy** (berlaku untuk profil yang sedang tampil, jadi bisa dipersempit dengan pencarian, saringan, atau grup) atau dari **Pilih banyak** → **Aksi** (profil yang dicentang). Untuk menentukan sendiri profilnya dari lembar itu, ketuk **Pilih profil sendiri**, centang profil yang dimaksud, lalu **Atur proxy** di bilah bawah.
 - **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
 
@@ -70,7 +71,7 @@ Tiga hal yang dijaga sejak awal:
 - HTTP, HTTPS, SOCKS4/4a, dan SOCKS5, dengan atau tanpa user dan sandi, termasuk alamat IPv6.
 - **Tes proxy** mencoba tiap jenis, mengisi jenis yang berhasil, dan menampilkan IP keluar.
 - **Sakelar proxy per profil** tanpa menghapus alamatnya. Perisai hijau di browser berarti lewat proxy; oranye berarti proxy dimatikan dan profil memakai IP perangkat.
-- **Unduhan lewat proxy profil** dengan cookie profil, disimpan ke `Download/Prisma`. Pengunduh bawaan Android tidak dipakai karena akan memakai IP asli.
+- **Unduhan lewat proxy profil** dengan cookie profil, disimpan ke `Download/Prisma` atau folder lain yang dipilih. Sebelum mengunduh, nama berkas bisa diganti dan folder tujuan bisa diubah (ketuk **Simpan ke**); folder pilihan diingat untuk unduhan berikutnya. Pengunduh bawaan Android tidak dipakai karena akan memakai IP asli.
 
 ### Privasi
 

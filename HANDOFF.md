@@ -109,6 +109,16 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Perubahan 0.16.0
+
+Permintaan pemilik: ganti nama berkas dan pilih folder saat mengunduh, serta ubah halaman awal banyak profil sekaligus.
+
+**Nama dan folder unduhan.** `BrowserActivity.confirmDownload` kini berisi kotak nama dan baris "Simpan ke". Nama yang diketik dibersihkan `Downloads.named` (karakter terlarang diganti, nama tanpa ekstensi memakai ekstensi saran). Hanya nama yang benar-benar diubah yang dipaksakan (`start(name = …)` → `fetch(keepName = true)`); kalau tidak diubah, nama dari jawaban server masih boleh menggantikan tebakan seperti dulu. Folder: `Downloads.tree(ctx)` di SharedPreferences `downloads` menyimpan alamat pohon dokumen hasil `ACTION_OPEN_DOCUMENT_TREE` (izin dipertahankan dengan `takePersistableUriPermission`); kosong berarti `Download/Prisma`. `publicTarget` meneruskan ke `treeTarget`, yang membuat berkas dengan `DocumentsContract.createDocument` bertipe `application/octet-stream` (supaya penyedia tidak menambah ekstensi kedua), dan menghapusnya bila unduhan gagal. Kalau folder tidak lagi bisa ditulis, unduhan gagal dengan pesan yang menyuruh memilih folder lagi; tidak ada pengalihan diam-diam ke folder lain. Izin folder lama tidak dilepas, karena bisa saja folder yang sama dipakai cadangan otomatis. Pilihan folder berlaku untuk semua profil dan tidak ikut cadangan.
+
+Yang tidak bisa diuji di host: lembar unduhnya sendiri (layar browser berhenti di pemeriksaan WebView), pemilih folder sistem, dan apakah berkas di folder pilihan bisa dibuka dari lembar Unduhan (alamatnya alamat dokumen, bukan MediaStore). Jalur tulisnya diuji dengan penyedia dokumen tiruan di `DownloadTest`.
+
+**Halaman awal massal.** `MainActivity.homeSheet(ids)` + `Db.setHomes`. Pintu masuk sama seperti Atur proxy: Massal (profil yang tampil), Aksi (profil yang dicentang), dan "Pilih profil sendiri". `pickingProxy` diganti `pickFor: PickFor?` (Proxy, Home) dengan bilah masing-masing. Kotak kosong berarti kembali ke bawaan dan meminta konfirmasi dulu.
+
 ## Perubahan 0.15.1
 
 Permintaan pemilik: bisa memilih profil mana yang proxynya dipasang, diganti, atau dihapus. Lembar "Atur proxy" mendapat tautan **Pilih profil sendiri** (hanya saat tidak sedang memilih). Tautan itu menutup lembar dan memulai mode pilih dengan `pickingProxy = true`: bilah bawahnya `proxyPickBar` (Pilih semua, Atur proxy, Batal) menggantikan `pickBar`, jadi Hapus profil tidak ada di dekat jari. **Atur proxy** di bilah itu membuka `proxySheet(pickedInOrder())`, berjudul "Atur proxy N profil". `stopPicking` mengembalikan `pickingProxy` ke false. Daftar utama dipakai sebagai pemilih supaya pencarian, saringan, dan grup tetap berlaku untuk ribuan profil; tidak ada daftar centang kedua.

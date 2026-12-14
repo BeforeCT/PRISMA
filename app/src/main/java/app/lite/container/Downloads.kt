@@ -1,5 +1,6 @@
 package app.lite.container
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -7,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -61,6 +63,28 @@ object Downloads {
 
     /** Where saved files are, as shown to the user. Android 8 and 9 use the app's own folder (see [publicTarget]). */
     val where: String get() = if (Build.VERSION.SDK_INT >= 29) FOLDER else "Android/data/app.lite.container/files/Download"
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+
+    /** The folder the user chose for downloads, as the address of a document tree, or "" for [where]. */
+    fun tree(ctx: Context): String = prefs(ctx).getString("tree", "") ?: ""
+
+    fun setTree(ctx: Context, tree: String) = prefs(ctx).edit().putString("tree", tree).apply()
+
+    /** Where the next download goes, as shown to the user. */
+    fun place(ctx: Context): String = tree(ctx).let { if (it.isEmpty()) where else AutoBackup.folderLabel(it) }
+
+    /**
+     * The file name the user typed in place of [suggested]. Characters a file name cannot have are
+     * replaced, an empty name falls back to the suggestion, and a name typed without an extension
+     * keeps the suggestion's, so a renamed PDF still opens as a PDF.
+     */
+    fun named(typed: String, suggested: String): String {
+        val s = clean(typed)
+        if (s.isEmpty()) return suggested
+        val ext = suggested.substringAfterLast('.', "")
+        return if (!s.contains('.') && ext.length in 1..10) clean("$s.$ext") else s
+    }
+
     /** Name under which [Bridge] is visible to pages. */
     const val BRIDGE = "PrismaDl"
     private const val MAX_REDIRECTS = 10
@@ -146,11 +170,13 @@ object Downloads {
     fun start(
         ctx: Context, pid: Long, url: String, proxyPort: Int, userAgent: String?, referer: String?,
         disposition: String?, mime: String?, cookies: CookieEngine?, onRefused: ((Download, String) -> Boolean)? = null,
+        name: String? = null,
     ): Download {
-        val d = add(pid, fileName(url, disposition, mime))
+        // A name the user typed is kept; without one the server's answer may still improve the guess.
+        val d = add(pid, name ?: fileName(url, disposition, mime))
         val app = ctx.applicationContext
         val host = Native.host
-        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies, host, onRefused) }, "download-${d.id}").start()
+        Thread({ fetch(app, d, url, proxyPort, userAgent, referer, disposition, mime, cookies, host, onRefused, name != null) }, "download-${d.id}").start()
         return d
     }
 
@@ -158,7 +184,7 @@ object Downloads {
     internal fun fetch(
         ctx: Context, d: Download, startUrl: String, proxyPort: Int, userAgent: String?, referer: String?,
         disposition: String?, mime: String?, cookies: CookieEngine?, proxyHost: String = "127.0.0.1",
-        onRefused: ((Download, String) -> Boolean)? = null,
+        onRefused: ((Download, String) -> Boolean)? = null, keepName: Boolean = false,
     ) {
         val proxy = if (proxyPort > 0) Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort)) else Proxy.NO_PROXY
         var url = startUrl
@@ -193,7 +219,7 @@ object Downloads {
                 if (code !in 200..299) throw IOException("server menjawab $code")
                 // The answer knows the file better than the link did.
                 val answered = c.getHeaderField("Content-Disposition")
-                d.name = fileName(url, answered ?: if (hop == 0) disposition else null, c.contentType ?: mime)
+                if (!keepName) d.name = fileName(url, answered ?: if (hop == 0) disposition else null, c.contentType ?: mime)
                 d.total = c.contentLengthLong
                 val t = targets(ctx, d.name)
                 d.target = t
@@ -471,7 +497,9 @@ object Downloads {
      * needed. Older versions need a storage permission for that folder, so there the
      * file goes to the app's own folder on shared storage, which file managers can open.
      */
-    private fun publicTarget(ctx: Context, name: String): DownloadTarget {
+    internal fun publicTarget(ctx: Context, name: String): DownloadTarget {
+        val chosen = tree(ctx)
+        if (chosen.isNotEmpty()) return treeTarget(ctx.contentResolver, Uri.parse(chosen), name)
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = ctx.contentResolver
             // No MIME type on purpose: with one, the system may append a second extension to the name.
@@ -499,5 +527,36 @@ object Downloads {
         return DownloadTarget(file.outputStream(), {
             androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
         }, { file.delete() })
+    }
+
+    /**
+     * A new file in the folder the user chose with the system's folder picker. The folder can
+     * stop being writable at any time (removed, or its permission taken away in Settings); the
+     * download then fails with a message that says what to do, and nothing is written elsewhere.
+     */
+    internal fun treeTarget(resolver: ContentResolver, tree: Uri, name: String): DownloadTarget {
+        val gone = "folder unduhan tidak bisa dipakai, pilih folder lagi saat mengunduh"
+        // A general type on purpose: with a specific one the folder may add a second extension to the name.
+        val made = (try {
+            DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)), "application/octet-stream", name)
+        } catch (_: Exception) {
+            null
+        }) ?: throw IOException(gone)
+        val drop = {
+            try {
+                DocumentsContract.deleteDocument(resolver, made)
+            } catch (_: Exception) {
+            }
+            Unit
+        }
+        val out = (try {
+            resolver.openOutputStream(made, "wt")
+        } catch (_: Exception) {
+            null
+        }) ?: run {
+            drop()
+            throw IOException(gone)
+        }
+        return DownloadTarget(out, { made }, drop)
     }
 }
