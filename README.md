@@ -24,6 +24,8 @@
   <img src="shots/dark-11-bulk.png" width="190" alt="Buat profil massal">
 </p>
 
+> **Cabang eksperimen.** Folder ini adalah cabang `eksperimen` (lihat berkas `CABANG`), bukan `main`. Versinya bertanda `-eksperimen` dan rilisnya pra-rilis. Basis datanya berskema 11, jadi setelah versi ini dipasang, versi dari `main` (skema 10) tidak bisa dipasang menimpanya.
+
 ## Daftar isi
 
 - [Tentang](#tentang)
@@ -62,6 +64,7 @@ Tiga hal yang dijaga sejak awal:
 - **Grup berwarna:** label di samping nama profil, dengan saringan per grup. Grup ikut cadangan dan berkas satu-profil.
 - **Cek proxy massal:** tombol **Cek proxy** mengecek proxy semua profil yang sedang tampil, delapan sekaligus. Hasilnya tertulis di depan proxy tiap profil: `ID · 320 ms`, `Lambat · US · 4,2 dtk` (3 detik atau lebih), atau `Tidak tersambung` dengan titik merah. Hasil dihapus begitu proxy profil itu diganti.
 - **Aksi untuk banyak profil:** **Pilih banyak** → **Aksi** untuk cek proxy, atur proxy, pindahkan ke grup, atau tutup semua tab.
+- **Kode 2FA per profil (eksperimen):** tombol kunci di bilah bawah browser menyimpan kunci 2FA (TOTP) milik profil itu dan menampilkan kodenya; ketuk untuk menyalin. Kunci disimpan terenkripsi dengan kunci Android Keystore yang tidak bisa keluar dari ponsel, terikat ke profilnya, dan tidak pernah diberikan ke halaman web. Lembarnya tidak bisa di-screenshot. Kode yang disalin ditandai sensitif dan dihapus dari papan klip setelah 60 detik bila aplikasi masih di depan. Kunci 2FA ikut cadangan hanya bila cadangan diberi sandi. **Cadangan 2FA saja:** dari lembar Kode 2FA (**Ekspor atau impor**) untuk satu profil, atau **Pengaturan** → **Ekspor kode 2FA** untuk semua profil, tanpa cookie dan data lain. Hasilnya ZIP bersandi (AES-256, format WinZip/7-Zip) berisi berkas teks dengan baris `nama|kunci`, satu berkas per profil; bisa dibuka dengan aplikasi arsip seperti ZArchiver dan sandinya, tanpa Prisma. Nama profil terlihat di daftar isi ZIP tanpa sandi; kunci dan nama kodenya tidak. Impor menerima berkas yang sama atau teks biasa berisi baris `nama|kunci`. Menu proxy profil pindah ke titik tiga; titik tiga berwarna oranye saat proxy profil dimatikan.
 - **Halaman awal massal:** **Massal** → **Ubah halaman awal** memberi satu halaman awal ke semua profil yang tampil, atau ke profil yang dipilih lewat **Pilih profil sendiri**. Kosongkan untuk kembali ke halaman awal bawaan. Tab yang sudah tersimpan tidak berubah.
 - **Atur proxy massal:** satu lembar untuk memasang proxy ke profil yang belum punya, mengganti proxy profil yang sudah punya, atau menghapusnya. Pilih sasaran (**Tanpa proxy**, **Ber-proxy**, **Semua**), tempel daftar, lalu **Pasang proxy**; daftar dibagikan berurutan dan dipakai bergiliran bila kurang. **Hapus proxy** meminta konfirmasi. Dibuka dari **Massal** → **Atur proxy** (berlaku untuk profil yang sedang tampil, jadi bisa dipersempit dengan pencarian, saringan, atau grup) atau dari **Pilih banyak** → **Aksi** (profil yang dicentang). Untuk menentukan sendiri profilnya dari lembar itu, ketuk **Pilih profil sendiri**, centang profil yang dimaksud, lalu **Atur proxy** di bilah bawah.
 - **Duplikat beserta cookie**, dan pencarian berdasarkan nama atau proxy.
@@ -175,6 +178,7 @@ Setiap push dan pull request diuji dan dibangun oleh GitHub Actions (`.github/wo
 `sh test.sh` menjalankan tiga lapis uji di komputer, tanpa ponsel:
 
 - **Inti Rust:** penerusan lewat SOCKS5, SOCKS4a, dan HTTP, penolakan saat sandi proxy salah, dan teks proxy yang sengaja dirusak.
+- **ZIP 2FA** (`tools/zip_check.sh`): ekspor 2FA yang ditulis uji dibuka dengan 7-Zip sungguhan dan sandinya, lalu isinya dibandingkan. Dilewati bila 7-Zip tidak terpasang.
 - **Skrip unduhan** (`tools/download_js_test.js`): skrip yang dipasang aplikasi ke halaman untuk unduhan dijalankan persis seperti yang dibangun kode Kotlin, terhadap halaman tiruan.
 - **Skrip halaman** (`tools/guard_test.js`, `tools/tz_shim_test.js`): dijalankan di konteks V8 terpisah dengan DOM tiruan, dan aritmetika jam dibandingkan dengan jam asli di 13 zona waktu.
 - **Robolectric:** layar asli aplikasi dengan WebView tiruan. Mencakup round-trip cadangan, migrasi basis data dari versi lama, format cookie, dan uji tekanan: ribuan profil, berkas cadangan yang dirusak acak, ekspor saat thread lain menulis, folder cadangan yang gagal dengan berbagai cara, dan penekanan tombol acak di setiap layar.

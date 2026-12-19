@@ -109,6 +109,27 @@ sh test.sh
 
 Yang tidak ada di GitHub dan tidak bisa dipulihkan dari sana: `prisma.jks` dan `keystore.properties`. `pulihkan` dan `periksa` memeriksa keduanya (SHA-256 `prisma.jks` harus `87d705d1…16ae50`). Kalau hilang, APK baru tidak bisa menimpa pemasangan yang ada; pemilik harus menyimpan salinannya di luar workspace.
 
+## Cabang eksperimen dan 0.17.0-eksperimen.1
+
+Pemilik meminta fitur ini hidup di cabang tersendiri dan **tidak** didorong ke `main`. Cabangnya `eksperimen`. Folder kerja menandai cabangnya lewat berkas `CABANG` (isi: `eksperimen`); `tools/mesin.sh` dan `tools/rilis.py` membacanya, jadi `kirim` dari folder ini selalu ke `eksperimen` dan rilisnya bertanda pra-rilis. `PRISMA_BRANCH=main sh tools/mesin.sh pulihkan` mengembalikan folder menjadi `main` (berkas `CABANG` ikut hilang). CI juga berjalan untuk cabang ini. `main` masih di 0.16.0 (`7094538`).
+
+Hal yang mengikat selama dua cabang hidup berdampingan:
+- `applicationId` dan kunci tanda tangan sama, jadi APK eksperimen menimpa pemasangan resmi dan menaikkan basis datanya ke skema 11. APK dari `main` (skema 10) setelah itu tidak bisa dipasang menimpanya tanpa menghapus aplikasi. `versionCode` eksperimen (28) juga lebih tinggi.
+- Cadangan buatan eksperimen bisa ditambahkan sebagai profil baru di versi `main` (kunci `totp` diabaikan), tetapi pulihkan penuh ditolak di sana karena basis datanya lebih baru.
+- Kalau fitur ini digabung ke `main`: nomor skema 11 sudah terpakai oleh tabel `totp`, jangan dipakai untuk hal lain di `main` lebih dulu.
+
+**Kode 2FA per profil.** Permintaan: tombol proxy di bilah browser pindah ke titik tiga dan diganti penyimpan 2FA sekali-ketuk-salin, terpisah per profil, aman, ikut cadangan.
+
+- `Totp.kt`: `Totp` (RFC 6238, Base32, baca kunci mentah atau tautan `otpauth://`) dan `Vault` (segel AES-GCM; kunci di Android Keystore beralias `prisma-2fa`, tidak bisa diekspor; id profil menjadi data tambahan yang ikut disegel, jadi baris yang dipindah ke profil lain tidak terbuka).
+- `Db`: skema 11, tabel `totp(pid, label, sealed, digits, period, algo)`. Kunci polos tidak pernah ditulis ke basis data. Hapus profil ikut menghapus barisnya.
+- `TwoFactor.kt`: lembar daftar dan lembar tambah, keduanya `FLAG_SECURE`. Kunci dibuka hanya selama lembar tampil dan dinolkan saat ditutup. Tidak ada jembatan JavaScript; WebView tidak pernah menerima kunci atau kode. Salin memakai `secretClip` dan dihapus setelah 60 detik bila label klip masih milik kita (di latar belakang Android tidak mengizinkan membaca papan klip, jadi di sana tidak dihapus).
+- `BrowserActivity`: slot perisai menjadi `Glyph.Key`; `moreMenu` mendapat "Proxy: aktif/mati/tidak ada"; warna titik tiga oranye bila proxy profil dimatikan, supaya peringatan itu tetap terlihat.
+- `Backup`: kunci keluar dari segelnya hanya di `codes()`, dan hanya untuk cadangan bersandi: per profil di `backup.json` (kunci `totp`, untuk tambah sebagai profil baru dan berkas satu profil) dan `totp.json` di dalam ZIP (dengan nomor profil, untuk pulihkan penuh). Saat impor, kunci disegel ulang dengan kunci ponsel itu (`addCodes`, `settleCodes`). Cadangan tanpa sandi hanya membawa salinan basis data yang barisnya tersegel: terbuka lagi di ponsel yang sama, tampil "Tidak bisa dibuka di perangkat ini" di ponsel lain.
+- "Duplikat beserta cookie" tidak menyalin kunci 2FA.
+- **Ekspor 2FA saja** (permintaan lanjutan: cadangan berisi 2FA saja, format `nama|kunci`, bisa dibuka tanpa Prisma, misalnya dengan ZArchiver). `ZipAes.kt` menulis dan membaca ZIP bersandi tata letak WinZip AE-2 (AES-256 mode counter little-endian, PBKDF2-HMAC-SHA1 1000 putaran, HMAC-SHA1 10 byte), ditulis sendiri karena `java.util.zip` tidak mendukungnya dan aplikasi tidak memakai pustaka tambahan. Isi tidak dimampatkan (metode Store). `Totp.export`/`parseLines` menangani baris teks; kunci dengan pengaturan tidak baku ditulis sebagai tautan `otpauth://` setelah `|`. Satu profil: lembar Kode 2FA → "Ekspor atau impor" (`TwoFactor.Files`, dipenuhi `BrowserActivity` dengan pemilih berkas sistem). Semua profil: Pengaturan → "Ekspor kode 2FA" (`TwoFactor.exportAll`), satu berkas teks per profil. Sandi wajib, minimal 8 karakter ASCII, tidak disimpan. Kelemahan yang disengaja demi bisa dibuka aplikasi lain: 1000 putaran PBKDF2 itu lemah terhadap tebak-tebakan sandi pendek, dan nama entri (nama profil) tidak tersandi. Ini jalur kedua tempat kunci keluar dari segelnya, selain `Backup.codes()`.
+
+Yang tidak bisa diuji di host: Android Keystore yang sebenarnya (uji memakai kunci di memori sebagai pengganti), `FLAG_SECURE` terhadap screenshot sungguhan, dan perilaku papan klip Android. Kalau Keystore sebuah ponsel menolak, kunci tidak disimpan dan lembar tambah mengatakannya.
+
 ## Perubahan 0.16.0
 
 Permintaan pemilik: ganti nama berkas dan pilih folder saat mengunduh, serta ubah halaman awal banyak profil sekaligus.

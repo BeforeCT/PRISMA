@@ -205,6 +205,20 @@ class ScreensTest {
 
         val browser = Robolectric.buildActivity(BrowserActivity::class.java, Intent(ctx, BrowserActivity::class.java).putExtra("id", 1L)).setup().get()
         shot(content(browser), "$mode-7-browser-chrome")
+        // The 2FA codes of this profile. The phone's key store does not exist here; a key in memory stands in for it.
+        Vault.keys = { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+        TwoFactor.now = { 1_700_000_048_000L }
+        Db.get(browser).let { d ->
+            Totp.add(d, 1, Totp.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "GitHub"))
+            Totp.add(d, 1, Totp.parse("ABCDEFGHIJKLMNOPQRSTUVWX", "Surel kerja"))
+        }
+        byDescription(content(browser), "Kode 2FA").performClick()
+        assertTrue(texts(sheet()).containsAll(listOf("Kode 2FA", "GitHub", "Surel kerja", "Tambah kode 2FA")))
+        shot(sheet(), "$mode-21-2fa")
+        tapText(sheet(), "Tambah kode 2FA")
+        shot(sheet(), "$mode-22-2fa-add")
+        ShadowDialog.getLatestDialog().dismiss()
+        TwoFactor.now = { System.currentTimeMillis() }
         byDescription(content(browser), "Bookmark").performClick()
         shot(sheet(), "$mode-8-bookmarks")
         Downloads.items.clear()

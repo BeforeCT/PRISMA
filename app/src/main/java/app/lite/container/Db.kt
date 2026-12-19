@@ -203,6 +203,9 @@ object Bulk {
     }
 }
 
+/** One stored 2FA key of profile [pid]. [sealed] opens only on this phone and only for that profile (see [Vault]). */
+class TotpRow(val id: Long, val pid: Long, val label: String, val sealed: ByteArray, val digits: Int, val period: Int, val algo: String)
+
 /** New proxies for profiles that already exist ("Atur proxy"). */
 class Spread(val proxies: List<String>, val bad: List<String>, val given: Int, val error: String? = null)
 
@@ -325,9 +328,15 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         private val seeds = java.security.SecureRandom()
 
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 10
+        const val VERSION = 11
         const val MAX_GROUPS = 200
         private const val GROUPS = "CREATE TABLE IF NOT EXISTS groups(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0)"
+        /** 2FA keys, one row each. `sealed` is the key as [Vault] sealed it; the key itself is never stored. */
+        internal val TOTP_SCHEMA = listOf(
+            "CREATE TABLE IF NOT EXISTS totp(_id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, label TEXT NOT NULL, sealed BLOB NOT NULL, " +
+                "digits INTEGER NOT NULL DEFAULT 6, period INTEGER NOT NULL DEFAULT 30, algo TEXT NOT NULL DEFAULT 'SHA1')",
+            "CREATE INDEX IF NOT EXISTS totp_pid ON totp(pid)",
+        )
         /** The columns that say a proxy has not been checked. */
         private const val UNCHECKED = "px_state = 0, px_ms = 0, px_cc = '', px_at = 0"
         private val CHECK_COLUMNS = listOf("grp INTEGER NOT NULL DEFAULT 0", "px_state INTEGER NOT NULL DEFAULT 0", "px_ms INTEGER NOT NULL DEFAULT 0", "px_cc TEXT NOT NULL DEFAULT ''", "px_at INTEGER NOT NULL DEFAULT 0")
@@ -374,6 +383,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         db.execSQL("CREATE TABLE trash(name TEXT PRIMARY KEY)")
         db.execSQL(BOOKMARKS)
         db.execSQL(TABS)
+        TOTP_SCHEMA.forEach { db.execSQL(it) }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -406,6 +416,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             for (column in CHECK_COLUMNS) db.execSQL("ALTER TABLE profiles ADD COLUMN $column")
             db.execSQL(GROUPS)
         }
+        if (oldVersion < 11) TOTP_SCHEMA.forEach { db.execSQL(it) }
     }
 
     /** The WHERE and ORDER BY of the list (profiles are `p`) and their arguments: a search of name and proxy, narrowed and ordered by [show]. */
@@ -555,6 +566,39 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         } finally {
             db.endTransaction()
         }
+    }
+
+    // ---- 2FA keys -------------------------------------------------------------------------------
+
+    private fun totpRows(where: String, args: Array<String>?): List<TotpRow> =
+        readableDatabase.rawQuery("SELECT _id, pid, label, sealed, digits, period, algo FROM totp$where ORDER BY _id", args).use { c ->
+            ArrayList<TotpRow>(c.count).apply {
+                while (c.moveToNext()) add(TotpRow(c.getLong(0), c.getLong(1), c.getString(2), c.getBlob(3), c.getInt(4), c.getInt(5), c.getString(6)))
+            }
+        }
+
+    /** The 2FA keys of profile [pid], and of no other. */
+    fun totps(pid: Long): List<TotpRow> = totpRows(" WHERE pid = ?", arrayOf(pid.toString()))
+
+    /** Every profile's, for the backup. */
+    fun allTotps(): List<TotpRow> = totpRows("", null)
+
+    fun addTotp(pid: Long, label: String, sealed: ByteArray, digits: Int, period: Int, algo: String): Long =
+        writableDatabase.insertOrThrow("totp", null, ContentValues().apply {
+            put("pid", pid)
+            put("label", label.take(Totp.MAX_LABEL))
+            put("sealed", sealed)
+            put("digits", digits)
+            put("period", period)
+            put("algo", algo)
+        })
+
+    fun renameTotp(pid: Long, id: Long, label: String) {
+        writableDatabase.execSQL("UPDATE totp SET label = ? WHERE _id = ? AND pid = ?", arrayOf<Any>(label.take(Totp.MAX_LABEL), id, pid))
+    }
+
+    fun deleteTotp(pid: Long, id: Long) {
+        writableDatabase.execSQL("DELETE FROM totp WHERE _id = ? AND pid = ?", arrayOf<Any>(id, pid))
     }
 
     /** Gives profiles the start page [home], "" for the default one; all or none. */
@@ -708,6 +752,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.delete("jar", "pid = ?", arg)
             db.delete("bookmarks", "pid = ?", arg)
             db.delete("tabs", "pid = ?", arg)
+            db.delete("totp", "pid = ?", arg)
             db.execSQL("INSERT OR IGNORE INTO trash(name) VALUES(?)", arrayOf(webName(id)))
             db.setTransactionSuccessful()
         } finally {
@@ -727,7 +772,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
                 val marks = part.joinToString(",") { "?" }
                 val args = part.map { it as Any }.toTypedArray()
                 db.execSQL("DELETE FROM profiles WHERE _id IN ($marks)", args)
-                for (table in listOf("hosts", "jar", "bookmarks", "tabs")) db.execSQL("DELETE FROM $table WHERE pid IN ($marks)", args)
+                for (table in listOf("hosts", "jar", "bookmarks", "tabs", "totp")) db.execSQL("DELETE FROM $table WHERE pid IN ($marks)", args)
                 for (id in part) {
                     trash.bindString(1, webName(id))
                     trash.executeInsert()

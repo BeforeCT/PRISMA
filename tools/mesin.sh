@@ -6,6 +6,10 @@
 #   sh tools/mesin.sh pulihkan  make this folder equal to GitHub (the key files are kept)
 #   sh tools/mesin.sh kirim "pesan"   copy this folder to the clone, commit and push
 #
+# These work on one branch: the one named in the file CABANG next to this folder's
+# README, or main when there is no such file. PRISMA_BRANCH overrides both; for example
+# `PRISMA_BRANCH=main sh tools/mesin.sh pulihkan` turns this folder back into main.
+#
 # `periksa`, `pulihkan` and `kirim` need GH_TOKEN in the environment (the repo is
 # private). The token is never written to a file.
 #
@@ -16,6 +20,11 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 CLONE=${PRISMA_CLONE:-$HOME/prisma-repo}
 PREFIX=${PRISMA_TOOLS:-$HOME}
 REPO=github.com/BeforeCT/PRISMA.git
+# The branch this folder belongs to: PRISMA_BRANCH, or the one named in the file CABANG, or main.
+# Experimental work carries a CABANG file, so it cannot be sent to main out of habit.
+if [ -n "${PRISMA_BRANCH:-}" ]; then BRANCH=$PRISMA_BRANCH
+elif [ -f "$HERE/CABANG" ]; then BRANCH=$(tr -d ' \n\r' < "$HERE/CABANG")
+else BRANCH=main; fi
 NDK=27.2.12479018
 GRADLE_VERSION=8.10.2
 KEY_SHA256=87d705d14fd060483b68afbb1f19189f4cca7e5ca6c74d961aad8e74fe16ae50
@@ -78,15 +87,21 @@ EOF
 clone() {
     : "${GH_TOKEN:?set GH_TOKEN (a GitHub token that can read and write BeforeCT/PRISMA)}"
     URL="https://x-access-token:$GH_TOKEN@$REPO"
-    if [ -d "$CLONE/.git" ]; then
-        git -C "$CLONE" fetch -q "$URL" main 2>&1 | hide
-        git -C "$CLONE" reset -q --hard FETCH_HEAD
-    else
+    base
+    if [ ! -d "$CLONE/.git" ]; then
         rm -rf "$CLONE"
         git clone -q "$URL" "$CLONE" 2>&1 | hide
         # The token is not kept in the clone's settings.
         git -C "$CLONE" remote set-url origin "https://$REPO"
     fi
+    git -C "$CLONE" fetch -q "$URL" "$BASE" 2>&1 | hide
+    git -C "$CLONE" reset -q --hard FETCH_HEAD
+}
+
+# What this folder's branch is built on: the branch itself, or main while it does not exist on GitHub yet.
+base() {
+    BASE=$BRANCH
+    git ls-remote --exit-code --heads "https://x-access-token:$GH_TOKEN@$REPO" "$BRANCH" > /dev/null 2>&1 || BASE=main
 }
 
 key() {
@@ -109,6 +124,7 @@ differences() {
 
 periksa() {
     clone
+    say "cabang: $BRANCH"
     say "GitHub: $(git -C "$CLONE" log -1 --format='%h %s')"
     D=$(differences)
     if [ -z "$D" ]; then say "sumber: sama dengan GitHub"; else say "sumber: BERBEDA dari GitHub di $(printf '%s\n' "$D" | wc -l) berkas:"; printf '%s\n' "$D" | head -20; fi
@@ -130,7 +146,8 @@ kirim() {
     : "${GH_TOKEN:?set GH_TOKEN}"
     [ -d "$CLONE/.git" ] || clone
     # Never send work based on a stale folder: the repo must not be ahead of what this folder started from.
-    git -C "$CLONE" fetch -q "https://x-access-token:$GH_TOKEN@$REPO" main 2>&1 | hide
+    base
+    git -C "$CLONE" fetch -q "https://x-access-token:$GH_TOKEN@$REPO" "$BASE" 2>&1 | hide
     if [ "$(git -C "$CLONE" rev-parse HEAD)" != "$(git -C "$CLONE" rev-parse FETCH_HEAD)" ]; then
         say "kirim: GitHub punya commit yang belum ada di sini. Jalankan 'periksa' dulu."; exit 1
     fi
@@ -143,8 +160,8 @@ kirim() {
     git -C "$CLONE" add -A
     if git -C "$CLONE" diff --cached --quiet; then say "kirim: tidak ada perubahan"; exit 0; fi
     git -C "$CLONE" -c user.name="$AU" -c user.email="$AE" commit -q -m "$MSG"
-    git -C "$CLONE" push -q "https://x-access-token:$GH_TOKEN@$REPO" HEAD:main 2>&1 | hide
-    say "terkirim: $(git -C "$CLONE" log -1 --format='%H')"
+    git -C "$CLONE" push -q "https://x-access-token:$GH_TOKEN@$REPO" "HEAD:refs/heads/$BRANCH" 2>&1 | hide
+    say "terkirim: $(git -C "$CLONE" log -1 --format='%H') ke cabang $BRANCH"
 }
 
 case "${1:-}" in

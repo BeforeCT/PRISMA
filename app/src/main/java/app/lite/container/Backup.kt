@@ -76,6 +76,8 @@ object Backup {
     private const val RESERVE = 200L * 1024 * 1024
     private const val MAX_FILES = 500_000
     private const val TOO_BIG = "File cadangan terlalu besar."
+    /** The most a backup's list of 2FA keys may take. */
+    private const val MAX_CODES = 8L * 1024 * 1024
     private const val BAD_DB = "Basis data di dalam cadangan rusak atau bukan buatan Prisma."
 
     /** Stops reading a file made to unpack without end. */
@@ -350,7 +352,90 @@ object Backup {
     }
 
     /** One profile as it is written into `backup.json`, from a row of [COLUMNS]. */
-    private fun profileJson(db: Db, c: android.database.Cursor): JSONObject {
+    /**
+     * The 2FA keys in [rows] as they are written into a backup. This is the one place where a key
+     * leaves its seal, and it is only called for a backup that is encrypted with a password.
+     * A key this phone cannot open is left out.
+     */
+    private fun codes(rows: List<TotpRow>, withProfile: Boolean) = JSONArray().apply {
+        for (r in rows) {
+            val secret = Totp.secret(r) ?: continue
+            val o = JSONObject()
+            if (withProfile) o.put("profile", r.pid)
+            put(o.put("label", r.label).put("secret", Totp.encode32(secret)).put("digits", r.digits).put("period", r.period).put("algo", r.algo))
+            secret.fill(0)
+        }
+    }
+
+    /** One 2FA key from a backup, checked like one the user typed. Null when it is not usable. */
+    private fun code(o: JSONObject): Totp.Parsed? = try {
+        Totp.parse(o.optString("secret"), o.optString("label"), o.optInt("digits", 6), o.optInt("period", 30), o.optString("algo", "SHA1"))
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    /** Gives profile [pid] the 2FA keys a backup carries for it, sealed for this phone. */
+    private fun addCodes(db: Db, pid: Long, list: JSONArray?) {
+        if (list == null) return
+        for (i in 0 until minOf(list.length(), Totp.MAX_PER_PROFILE)) {
+            val parsed = code(list.optJSONObject(i) ?: continue) ?: continue
+            try {
+                Totp.add(db, pid, parsed)
+            } catch (_: Exception) {
+                // This phone cannot seal keys. The profile still arrives; a key is never stored unsealed.
+            } finally {
+                parsed.secret.fill(0)
+            }
+        }
+    }
+
+    /**
+     * Settles the 2FA keys of a database that is about to become the app's. The rows in it were
+     * sealed by the phone the backup was made on. When the backup carries the keys (it had a
+     * password), the rows are replaced by those keys sealed for this phone. When it does not, the
+     * rows are left as they are: they open if this is the phone that sealed them, and are shown
+     * as locked otherwise. A failure here never stops the restore.
+     */
+    private fun settleCodes(file: File, json: ByteArray?) {
+        if (json == null) return
+        try {
+            android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
+                val list = JSONArray(String(json, Charsets.UTF_8))
+                d.beginTransaction()
+                try {
+                    Db.TOTP_SCHEMA.forEach { d.execSQL(it) }
+                    d.execSQL("DELETE FROM totp")
+                    for (i in 0 until minOf(list.length(), MAX_PROFILES * 4)) {
+                        val o = list.optJSONObject(i) ?: continue
+                        val pid = o.optLong("profile")
+                        val parsed = code(o) ?: continue
+                        try {
+                            if (pid > 0) d.insertOrThrow("totp", null, android.content.ContentValues().apply {
+                                put("pid", pid)
+                                put("label", parsed.label)
+                                put("sealed", Vault.seal(parsed.secret, pid))
+                                put("digits", parsed.digits)
+                                put("period", parsed.period)
+                                put("algo", parsed.algo)
+                            })
+                        } finally {
+                            parsed.secret.fill(0)
+                        }
+                    }
+                    d.setTransactionSuccessful()
+                } finally {
+                    d.endTransaction()
+                }
+                // Whatever way this connection kept its changes, they are in the one file before it closes.
+                d.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
+        } catch (_: Exception) {
+            // The keys could not be sealed here, or the list is damaged: the rows stay as the backup had them.
+        }
+        for (part in listOf("-wal", "-shm")) File(file.path + part).delete()
+    }
+
+    private fun profileJson(db: Db, c: android.database.Cursor, secrets: Boolean): JSONObject {
         val id = c.getLong(0)
         val o = JSONObject()
         o.put("name", c.getString(1))
@@ -376,6 +461,7 @@ object Backup {
             // A stored jar that cannot be read must not stand in the way of backing up everything else.
             JSONArray()
         })
+        if (secrets) codes(db.totps(id), false).takeIf { it.length() > 0 }?.let { o.put("totp", it) }
         return o
     }
 
@@ -387,7 +473,7 @@ object Backup {
         val db = Db.get(ctx)
         val o = db.readableDatabase.rawQuery("SELECT $COLUMNS FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { c ->
             require(c.moveToFirst()) { "Profil ini sudah tidak ada." }
-            profileJson(db, c)
+            profileJson(db, c, password.isNotEmpty())
         }
         GZIPOutputStream(sealed(out, password)).use { gz ->
             val w = gz.writer(Charsets.UTF_8)
@@ -455,7 +541,7 @@ object Backup {
             for (id in ids) {
                 if (abort()) throw Interrupted()
                 val o = db.readableDatabase.rawQuery("SELECT $COLUMNS FROM profiles WHERE _id = ?", arrayOf(id.toString())).use { c ->
-                    if (c.moveToFirst()) profileJson(db, c) else null
+                    if (c.moveToFirst()) profileJson(db, c, password.isNotEmpty()) else null
                 } ?: continue
                 if (profiles > 0) w.write(",")
                 w.write(o.toString())
@@ -466,6 +552,14 @@ object Backup {
             w.write("]}")
             w.flush()
             zip.closeEntry()
+
+            // 2FA keys, by profile number, for a full restore. Only in a file that needs a password to read:
+            // the database below has them too, but sealed so that only this phone can open them.
+            if (password.isNotEmpty()) codes(db.allTotps(), true).takeIf { it.length() > 0 }?.let {
+                zip.putNextEntry(ZipEntry("totp.json"))
+                zip.write(it.toString().toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
 
             zip.putNextEntry(ZipEntry("db/lite.db"))
             copyDatabase(ctx, db, zip)
@@ -569,6 +663,7 @@ object Backup {
                             }
                             if (tabs.isNotEmpty()) db.saveTabs(id, tabs, active)
                         }
+                        addCodes(db, id, o.optJSONArray("totp"))
                         n++
                         if (n % 25 == 0) progress("$n profil")
                     }
@@ -691,6 +786,7 @@ object Backup {
         var files = 0
         var bytes = 0L
         var haveDb = false
+        var codes: ByteArray? = null
         try {
             val zip = ZipInputStream(plain)
             // A file made to unpack without end must not fill the phone.
@@ -698,6 +794,10 @@ object Backup {
             while (true) {
                 val e = zip.nextEntry ?: break
                 if (e.isDirectory) continue
+                if (e.name == "totp.json") {
+                    codes = java.io.ByteArrayOutputStream().also { copy(Capped(zip, MAX_CODES), it) }.toByteArray()
+                    continue
+                }
                 // Service workers are programs a site left behind to run on its later visits. They are
                 // not taken from a file; each site installs its own again when it is next opened.
                 val wanted = e.name == "db/lite.db" || (e.name.startsWith("webview/") && "/service worker/" !in e.name.lowercase())
@@ -728,6 +828,7 @@ object Backup {
             } catch (_: android.database.sqlite.SQLiteException) {
                 throw IllegalArgumentException(BAD_DB)
             }
+            settleCodes(File(root, "db/lite.db"), codes)
             File(root, "db/lite.db-journal").delete()
             File(root, READY).writeText("1")
             return Summary(profiles, 0, files, bytes)

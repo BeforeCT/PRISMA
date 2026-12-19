@@ -32,18 +32,29 @@ def gofile(path, name):
     return json.loads(out)["data"]["downloadPage"]
 
 
+def branch():
+    """Cabang folder ini: PRISMA_BRANCH, atau isi berkas CABANG, atau main."""
+    named = os.environ.get("PRISMA_BRANCH")
+    if named:
+        return named
+    path = os.path.join(HERE, "CABANG")
+    return open(path).read().strip() if os.path.exists(path) else "main"
+
+
 def main():
     version, notes = sys.argv[1], sys.argv[2]
+    br = branch()
     apks = sorted(f for f in os.listdir(DIST) if f.endswith(".apk"))
     aapt = os.path.join(os.environ["ANDROID_HOME"], "build-tools", "35.0.0", "aapt2")
     for f in apks:
         badge = subprocess.run([aapt, "dump", "badging", os.path.join(DIST, f)], capture_output=True, text=True).stdout
         if f"versionName='{version}'" not in badge:
             sys.exit(f"{f} bukan versi {version}")
-    head = call(f"https://api.github.com/repos/{REPO}/commits/main")["sha"]
+    head = call(f"https://api.github.com/repos/{REPO}/commits/{br}")["sha"]
     rel = call(f"https://api.github.com/repos/{REPO}/releases", method="POST", data=json.dumps(
-        {"tag_name": "v" + version, "target_commitish": head, "name": "Prisma " + version, "body": notes}).encode())
-    print("rilis:", rel["html_url"], "pada", head[:7])
+        {"tag_name": "v" + version, "target_commitish": head, "name": "Prisma " + version + ("" if br == "main" else " (eksperimen)"),
+         "body": notes, "prerelease": br != "main"}).encode())
+    print("rilis:", rel["html_url"], "pada", head[:7], "cabang", br)
     for f in apks:
         name = f.replace("app-", "prisma-" + version + "-").replace("-release", "")
         blob = open(os.path.join(DIST, f), "rb").read()
