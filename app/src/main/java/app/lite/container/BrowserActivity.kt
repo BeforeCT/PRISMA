@@ -142,10 +142,13 @@ class BrowserActivity : Activity() {
     }
 
     /** Green shield: traffic goes through the profile's proxy. Orange: proxy switched off. Grey: no proxy set. */
-    private fun proxyColor() = when {
-        profile.activeProxy.isNotBlank() -> pal.green
-        profile.proxy.isNotBlank() -> pal.orange
-        else -> pal.label2
+    /** The colour of the menu button: orange while the profile has a proxy that is not in use. */
+    private fun proxyColor() = if (profile.proxy.isNotBlank() && profile.activeProxy.isBlank()) pal.orange else pal.tint
+
+    private fun proxyLabel() = when {
+        profile.activeProxy.isNotBlank() -> "Proxy: aktif"
+        profile.proxy.isNotBlank() -> "Proxy: mati"
+        else -> "Proxy: tidak ada"
     }
 
     private fun buildUi() {
@@ -174,6 +177,28 @@ class BrowserActivity : Activity() {
             setPadding(dp(10), 0, 0, 0)
             addView(ImageView(context).apply { setImageDrawable(Icon(Glyph.Shield, proxyColor(), 2.1f)) }, LinearLayout.LayoutParams(dp(18), dp(18)))
             addView(urlBar, LinearLayout.LayoutParams(0, -2, 1f))
+            // Empties the address in one tap. Shown only while the address is being edited and there is something to empty.
+            val clear = ImageView(context).apply {
+                setImageDrawable(Icon(Glyph.Close, p.label2, 2.1f))
+                contentDescription = "Hapus alamat"
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                visibility = View.GONE
+                setOnClickListener {
+                    urlBar.setText("")
+                    urlBar.requestFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(urlBar, 0)
+                }
+            }
+            addView(clear, LinearLayout.LayoutParams(dp(36), dp(36)))
+            fun settle() {
+                clear.visibility = if (urlBar.hasFocus() && urlBar.text.isNotEmpty()) View.VISIBLE else View.GONE
+            }
+            urlBar.setOnFocusChangeListener { _, _ -> settle() }
+            urlBar.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) = settle()
+            })
         }
         star = iconButton(Glyph.Star, description = "Bookmark") { bookmarkSheet() }
         val top = LinearLayout(this).apply {
@@ -253,8 +278,9 @@ class BrowserActivity : Activity() {
             addView(slot(iconButton(Glyph.Forward, description = "Maju") { web?.goForward() }))
             addView(slot(tabButton))
             addView(slot(iconButton(Glyph.Cookie, description = "Cookie situs ini") { openCookies() }))
-            addView(slot(iconButton(Glyph.Shield, proxyColor(), "Proxy") { proxyMenu() }))
-            addView(slot(iconButton(Glyph.More, description = "Lainnya") { moreMenu() }))
+            addView(slot(iconButton(Glyph.Key, description = "Kode 2FA") { TwoFactor.show(this@BrowserActivity, profile.id, codeFiles) }))
+            // The proxy lives in this menu now. A proxy that is switched off still shows here, in orange.
+            addView(slot(iconButton(Glyph.More, proxyColor(), "Lainnya") { moreMenu() }))
         }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -510,6 +536,33 @@ class BrowserActivity : Activity() {
     }
 
     // ---- downloads ----------------------------------------------------------------------
+
+    /** An export of 2FA keys waiting for the user to say where it goes, and what to do with a file picked for import. */
+    private var codesOut: ByteArray? = null
+    private var codesIn: ((ByteArray) -> Unit)? = null
+    private val codeFiles = object : TwoFactor.Files {
+        override fun save(name: String, bytes: ByteArray) {
+            codesOut = bytes
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_TITLE, name), REQ_CODES_SAVE)
+            } catch (_: android.content.ActivityNotFoundException) {
+                codesOut = null
+                toast("Tidak ada aplikasi pemilih berkas di perangkat ini.")
+            }
+        }
+
+        override fun open(got: (ByteArray) -> Unit) {
+            codesIn = got
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_CODES_OPEN)
+            } catch (_: android.content.ActivityNotFoundException) {
+                codesIn = null
+                toast("Tidak ada aplikasi pemilih berkas di perangkat ini.")
+            }
+        }
+    }
 
     /** Refreshes the folder line of the download question that is open, after the folder changed. */
     private var onFolder: (() -> Unit)? = null
@@ -1079,6 +1132,7 @@ class BrowserActivity : Activity() {
         Choice("Tab baru") { newTab(home) },
         Choice("Bookmark") { bookmarkSheet() },
         Choice("Unduhan") { downloadSheet() },
+        Choice(proxyLabel()) { proxyMenu() },
         Choice("Cari di halaman") { openFind() },
         Choice(if (tabs.getOrNull(current)?.desktop == true) "Kembali ke tampilan seluler" else "Mode desktop") { setDesktop(tabs.getOrNull(current)?.desktop != true) },
         Choice("Halaman awal") { go(home) },
@@ -1148,6 +1202,22 @@ class BrowserActivity : Activity() {
             fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data))
             fileCallback = null
         }
+        if (req == REQ_CODES_SAVE) {
+            val bytes = codesOut
+            codesOut = null
+            val target = data?.data
+            if (bytes != null && res == RESULT_OK && target != null) toast(if (TwoFactor.write(this, target, bytes)) "Kode 2FA diekspor" else "Tidak bisa menulis berkasnya")
+            bytes?.fill(0)
+        }
+        if (req == REQ_CODES_OPEN) {
+            val got = codesIn
+            codesIn = null
+            val source = data?.data
+            if (got != null && res == RESULT_OK && source != null) {
+                val bytes = TwoFactor.read(this, source)
+                if (bytes == null) toast("Berkas tidak bisa dibaca") else got(bytes)
+            }
+        }
         if (req == REQ_FOLDER && res == RESULT_OK) {
             val uri = data?.data ?: return
             try {
@@ -1213,6 +1283,8 @@ class BrowserActivity : Activity() {
         val open = java.util.concurrent.atomic.AtomicInteger(0)
         private const val REQ_FILE = 20
         private const val REQ_FOLDER = 21
+        private const val REQ_CODES_SAVE = 22
+        private const val REQ_CODES_OPEN = 23
         private const val TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         /** How long opening a profile waits for the proxy to say where it is. */
         private const val ZONE_TIMEOUT_MS = 8000

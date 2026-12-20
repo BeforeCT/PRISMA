@@ -20,6 +20,8 @@ grep -hoE '<testsuite [^>]*failures="[0-9]+" errors="[0-9]+"|<testcase name="[^"
     app/build/test-results/testDebugUnitTest/*.xml
 # The scripts that fetch a download inside the page, as the Kotlin code builds them (written out by DownloadTest).
 if command -v node >/dev/null 2>&1; then node tools/download_js_test.js || status=1; fi
+# The 2FA export, opened with a real archive program (written out by TwoFactorTest).
+sh tools/zip_check.sh || status=1
 # Timings and counts printed by the stress tests.
 grep -ho "STRESS [^<]*" app/build/test-results/testDebugUnitTest/*.xml || true
 exit "${status:-0}"

@@ -451,10 +451,19 @@ class MainActivity : Activity() {
     }
 
     /** Everything that is not done to profiles day to day: backups, storage, groups. */
+    /** An export of 2FA keys waiting for the user to say where it goes. */
+    private var pendingCodes: ByteArray? = null
+
     private fun settings() = actionSheet("Pengaturan", null, listOf(
         Choice("Ekspor cadangan") { exportBackup() },
         Choice("Impor cadangan") { pickImport() },
         Choice("Cadangan otomatis") { autoBackup() },
+        Choice("Ekspor kode 2FA") {
+            TwoFactor.exportAll(this) { name, bytes ->
+                pendingCodes = bytes
+                pick(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_TITLE, name), REQ_CODES)
+            }
+        },
         Choice("Penyimpanan") { storage() },
         Choice("Kelola grup") { manageGroups() },
     ))
@@ -1086,7 +1095,7 @@ class MainActivity : Activity() {
 
     private fun askPassword(
         title: String, hint: String, action: String,
-        message: String = "Cadangan berisi sandi proxy dan cookie login semua profil. Siapa pun yang memegang file ini bisa masuk ke akun-akun tersebut.",
+        message: String = "Cadangan berisi sandi proxy dan cookie login semua profil. Siapa pun yang memegang file ini bisa masuk ke akun-akun tersebut. Kunci 2FA hanya ikut kalau cadangan diberi sandi.",
         then: (String) -> Unit,
     ) {
         val pw = field(hint).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
@@ -1146,7 +1155,7 @@ class MainActivity : Activity() {
             .add(caption("Cadangan yang disimpan"), 12)
             .add(segmented(AutoBackup.KEEP.map { "$it terakhir" }, AutoBackup.KEEP.indexOf(keep).coerceAtLeast(0)) { keep = AutoBackup.KEEP[it] }, 0)
             .add(caption("Sandi"), 12).add(pw, 0)
-            .add(note("Sandi disimpan di aplikasi ini supaya cadangan bisa dibuat tanpa bertanya. Tanpa sandi, siapa pun yang bisa membuka folder itu bisa masuk ke semua akun."))
+            .add(note("Sandi disimpan di aplikasi ini supaya cadangan bisa dibuat tanpa bertanya. Tanpa sandi, siapa pun yang bisa membuka folder itu bisa masuk ke semua akun, dan kunci 2FA tidak ikut dicadangkan."))
             .add(note(status), 10)
         sheet.action("Simpan") {
             val wanted = on.isOn
@@ -1190,6 +1199,16 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data
+        if (req == REQ_CODES) {
+            val bytes = pendingCodes
+            pendingCodes = null
+            if (bytes != null && res == RESULT_OK && uri != null) {
+                if (TwoFactor.write(this, uri, bytes)) notice("Kode 2FA diekspor", "Berkasnya ZIP bersandi. Buka dengan aplikasi arsip seperti ZArchiver dan sandi tadi; di dalamnya ada satu berkas teks per profil berisi nama|kunci.")
+                else notice("Gagal", "Berkasnya tidak bisa ditulis. Coba simpan ke folder lain.")
+            }
+            bytes?.fill(0)
+            return
+        }
         if (res != RESULT_OK || uri == null) return
         when (req) {
             REQ_EXPORT -> runJob("Mengekspor") { progress ->
@@ -1353,6 +1372,7 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT = 11
         private const val REQ_EXPORT_ONE = 12
         private const val REQ_TREE = 13
+        private const val REQ_CODES = 14
         private const val TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         private const val STATE_PASSWORD = "export-password"
         private const val STATE_PROFILE = "export-profile"
