@@ -24,6 +24,8 @@ class Profile(
     val fpOn: Boolean = false,
     /** Random number, made with the profile, from which its fingerprint noise is derived. */
     val fpSeed: Long = 0,
+    /** Send the user agent of a phone drawn for this profile ([RandomUa]) instead of this device's. */
+    val uaRandom: Boolean = false,
 ) {
     /** The proxy this profile actually uses right now ("" = direct). */
     val activeProxy get() = if (proxyOn) proxy else ""
@@ -33,6 +35,48 @@ class Profile(
 }
 
 fun webName(id: Long) = "p$id"
+
+/**
+ * A user agent of this profile's own: the device's WebView user agent with the phone model,
+ * Android version and build number of another common phone. Which phone is drawn from the
+ * profile's random number, so it is the same every time the profile opens and differs between
+ * profiles. The Chrome version is left as it is: a page can measure what the browser really
+ * supports, and a version that does not match stands out more than a shared one.
+ */
+object RandomUa {
+    class Device(val model: String, val android: Int, val build: String)
+    class Result(val ua: String, val model: String, val android: Int)
+
+    val DEVICES = listOf(
+        Device("SM-S918B", 14, "UP1A.231005.007"), Device("SM-S911B", 14, "UP1A.231005.007"),
+        Device("SM-A546E", 14, "UP1A.231005.007"), Device("SM-A346E", 14, "UP1A.231005.007"),
+        Device("SM-A155F", 14, "UP1A.231005.007"), Device("SM-A057F", 14, "UP1A.231005.007"),
+        Device("SM-A536E", 13, "TP1A.220624.014"), Device("SM-G991B", 13, "TP1A.220624.014"),
+        Device("SM-A135F", 13, "TP1A.220624.014"), Device("SM-M146B", 13, "TP1A.220624.014"),
+        Device("Pixel 8", 14, "UQ1A.240205.004"), Device("Pixel 7", 14, "UQ1A.240205.002"),
+        Device("Pixel 7a", 14, "UQ1A.240105.004"), Device("Pixel 6a", 13, "TQ3A.230805.001"),
+        Device("2201117TG", 13, "TKQ1.221114.001"), Device("23021RAAEG", 13, "TKQ1.221114.001"),
+        Device("22101316G", 13, "TKQ1.221114.001"), Device("2312DRA50G", 14, "UKQ1.230917.001"),
+        Device("CPH2437", 13, "TP1A.220905.001"), Device("RMX3760", 13, "TP1A.220624.014"),
+    )
+
+    private val SHAPE = Regex("\\(Linux; Android [^;)]+; [^)]*?(; wv)?\\)")
+
+    fun of(seed: Long, webViewUa: String): Result {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest("prisma:ua:$seed".toByteArray())
+        val d = DEVICES[((digest[0].toInt() and 0xff) * 256 + (digest[1].toInt() and 0xff)) % DEVICES.size]
+        val device = "(Linux; Android ${d.android}; ${d.model} Build/${d.build}"
+        val shape = SHAPE.find(webViewUa)
+        val ua = if (shape != null) webViewUa.replaceRange(shape.range, device + shape.groupValues[1] + ")") else {
+            val version = Regex("Chrome/([0-9.]+)").find(webViewUa)?.groupValues?.get(1) ?: "124.0.0.0"
+            "Mozilla/5.0 $device; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/$version Mobile Safari/537.36"
+        }
+        return Result(ua, d.model, d.android)
+    }
+
+    /** The user agent a profile asks for: its random one when [random] is on, else what the user typed ("" = the device's). */
+    fun pick(custom: String, random: Boolean, seed: Long, webViewUa: String): String = if (random) of(seed, webViewUa).ua else custom
+}
 
 /** User-agent handling for desktop mode. */
 object Desktop {
@@ -71,6 +115,21 @@ object Web {
      * new tab" must not turn `file:`, `content:`, `intent:` or `javascript:` addresses
      * into a way of reading this app's own files or running script in a blank tab.
      */
+    /** The most saved pages offered for a new tab. */
+    const val MAX_NEW_TAB_CHOICES = 40
+
+    /**
+     * Where a new tab may start, as label and address: the profile's start page, then its saved
+     * pages. Empty when nothing is saved, since there is then nothing to choose.
+     */
+    fun newTabChoices(home: String, saved: List<Bookmark>): List<Pair<String, String>> {
+        val pages = saved.filter { loadable(it.url) }.take(MAX_NEW_TAB_CHOICES)
+        if (pages.isEmpty()) return emptyList()
+        return listOf("Halaman awal" to home) + pages.map { b ->
+            (b.title.trim().ifEmpty { CookieStore.hostOf(b.url) ?: b.url }).take(60) to b.url
+        }
+    }
+
     fun loadable(url: String): Boolean =
         url.startsWith("http://", true) || url.startsWith("https://", true) || url.equals("about:blank", true)
 
@@ -328,7 +387,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
         private val seeds = java.security.SecureRandom()
 
         /** Schema version. Raise it together with a step in [onUpgrade]. */
-        const val VERSION = 11
+        const val VERSION = 12
         const val MAX_GROUPS = 200
         private const val GROUPS = "CREATE TABLE IF NOT EXISTS groups(_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0)"
         /** 2FA keys, one row each. `sealed` is the key as [Vault] sealed it; the key itself is never stored. */
@@ -375,7 +434,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
                 "proxy TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', " +
                 "last_used INTEGER NOT NULL DEFAULT 0, proxy_on INTEGER NOT NULL DEFAULT 1, desktop INTEGER NOT NULL DEFAULT 0, " +
                 "tz_on INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '', fp_on INTEGER NOT NULL DEFAULT 0, fp_seed INTEGER NOT NULL DEFAULT 0, " +
-                "opened INTEGER NOT NULL DEFAULT 0, " + CHECK_COLUMNS.joinToString(", ") + ")"
+                "opened INTEGER NOT NULL DEFAULT 0, ua_rand INTEGER NOT NULL DEFAULT 0, " + CHECK_COLUMNS.joinToString(", ") + ")"
         )
         db.execSQL(GROUPS)
         db.execSQL("CREATE TABLE hosts(pid INTEGER NOT NULL, host TEXT NOT NULL, PRIMARY KEY(pid, host)) WITHOUT ROWID")
@@ -417,6 +476,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
             db.execSQL(GROUPS)
         }
         if (oldVersion < 11) TOTP_SCHEMA.forEach { db.execSQL(it) }
+        // Added only if it is not there: a second "ADD COLUMN" would fail and leave the app unable to open its data.
+        if (oldVersion < 12 && !db.rawQuery("PRAGMA table_info(profiles)", null).use { c ->
+                var found = false
+                while (c.moveToNext()) if (c.getString(1) == "ua_rand") found = true
+                found
+            }
+        ) db.execSQL("ALTER TABLE profiles ADD COLUMN ua_rand INTEGER NOT NULL DEFAULT 0")
     }
 
     /** The WHERE and ORDER BY of the list (profiles are `p`) and their arguments: a search of name and proxy, narrowed and ordered by [show]. */
@@ -675,10 +741,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
     }
 
     fun profile(id: Long): Profile? =
-        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
+        readableDatabase.rawQuery("SELECT _id, name, proxy, ua, home, proxy_on, desktop, tz_on, tz, fp_on, fp_seed, ua_rand FROM profiles WHERE _id = ?", arrayOf(id.toString())).use {
             if (it.moveToFirst()) Profile(
                 it.getLong(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getInt(5) != 0, it.getInt(6) != 0, it.getInt(7) != 0, it.getString(8),
-                it.getInt(9) != 0, it.getLong(10)
+                it.getInt(9) != 0, it.getLong(10), it.getInt(11) != 0
             ) else null
         }
 
@@ -691,6 +757,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "lite.db", nu
 
     fun setProxyOn(id: Long, on: Boolean) {
         writableDatabase.execSQL("UPDATE profiles SET proxy_on = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
+    }
+
+    fun setUaRandom(id: Long, on: Boolean) {
+        writableDatabase.execSQL("UPDATE profiles SET ua_rand = ? WHERE _id = ?", arrayOf<Any>(if (on) 1 else 0, id))
     }
 
     fun setFpOn(id: Long, on: Boolean) {

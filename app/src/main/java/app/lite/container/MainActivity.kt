@@ -938,6 +938,7 @@ class MainActivity : Activity() {
                     db.setTz(copy, p.tz)
                     // The copy keeps the setting but gets a fingerprint of its own, like any new profile.
                     db.setFpOn(copy, p.fpOn)
+                    db.setUaRandom(copy, p.uaRandom)
                     db.setGroup(listOf(copy), db.groupOf(id))
                     db.jar(id)?.let { j -> db.setJar(copy, j.first, true) }
                     db.ownBookmarks(id).forEach { db.addBookmark(copy, it.title, it.url) }
@@ -961,6 +962,7 @@ class MainActivity : Activity() {
         val proxy = field("socks5://user:pass@host:port", p?.proxy ?: "")
         val (proxyRow, proxyOn) = toggleRow("Gunakan proxy", p?.proxyOn ?: true)
         val ua = field("Bawaan perangkat", p?.ua ?: "")
+        val (uaRow, uaRandom) = toggleRow("User agent acak", p?.uaRandom ?: false)
         val (tzRow, tzOn) = toggleRow("Zona waktu ikut IP", p?.tzOn ?: false)
         val (fpRow, fpOn) = toggleRow("Sidik jari acak", p?.fpOn ?: false)
         // The zone found by "Tes proxy" in this sheet, stored with the profile when it is saved.
@@ -1006,7 +1008,11 @@ class MainActivity : Activity() {
                 setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f)
             })
             .add(caption("Tampilan situs"), 0).add(desktopRow, 0)
-            .add(caption("User agent"), 0).add(ua, 0)
+            .add(caption("User agent"), 0).add(uaRow, 0)
+            .add(text("Situs melihat model ponsel dan versi Android lain yang diundi untuk profil ini, tetap sama setiap profil dibuka. Versi browser tidak diubah. Saat menyala, user agent di bawah tidak dipakai.", Type.Footnote, pal.label2).apply {
+                setPadding(dp(4), dp(2), dp(4), dp(6)); setLineSpacing(dpf(2f), 1f)
+            })
+            .add(ua, 0)
             .add(caption("Halaman awal"), 0).add(home, 0)
             .action("Simpan", keepOpen = true) {
                 val canon = Native.normalize(proxy.text.toString())
@@ -1024,6 +1030,7 @@ class MainActivity : Activity() {
                     db.setDesktop(saved, desktop.isOn)
                     db.setTzOn(saved, tzOn.isOn)
                     db.setFpOn(saved, fpOn.isOn)
+                    db.setUaRandom(saved, uaRandom.isOn)
                     // A changed proxy may be somewhere else; its zone is read again when the profile opens.
                     if (testedZone.isNotEmpty()) db.setTz(saved, testedZone) else if (p != null && p.proxy != canon) db.setTz(saved, "")
                 } catch (_: android.database.sqlite.SQLiteException) {
@@ -1044,6 +1051,7 @@ class MainActivity : Activity() {
         val home = field(Db.DEFAULT_HOME.removePrefix("https://"))
         val (tzRow, tzOn) = toggleRow("Zona waktu ikut IP", false)
         val (fpRow, fpOn) = toggleRow("Sidik jari acak", false)
+        val (uaRow, uaRandom) = toggleRow("User agent acak", false)
         val error = text("", Type.Footnote, pal.red).apply { setPadding(dp(4), dp(8), dp(4), 0) }
         fun note(s: String) = text(s, Type.Footnote, pal.label2).apply { setPadding(dp(4), dp(2), dp(4), 0); setLineSpacing(dpf(2f), 1f) }
         val sheet = Sheet(this, "Buat massal")
@@ -1055,6 +1063,8 @@ class MainActivity : Activity() {
             .add(note("Situs melihat jam di lokasi IP profil (proxy, atau VPN kalau tanpa proxy), bukan jam ponsel."))
             .add(fpRow)
             .add(note("Tiap profil mendapat sidik jari canvas, WebGL, dan audio sendiri."))
+            .add(uaRow)
+            .add(note("Tiap profil mengaku sebagai model ponsel yang berbeda. Versi browser tidak diubah."))
             .add(caption("Halaman awal"), 0).add(home, 0)
             .add(note("Dibuka setiap profil pertama kali dibuka, misalnya x.com. Kosongkan untuk Google."))
             .add(error, 0)
@@ -1072,6 +1082,7 @@ class MainActivity : Activity() {
                         val made = db.insert(name, proxy, home = start)
                         if (tzOn.isOn) db.setTzOn(made, true)
                         if (fpOn.isOn) db.setFpOn(made, true)
+                        if (uaRandom.isOn) db.setUaRandom(made, true)
                     }
                     sql.setTransactionSuccessful()
                 } catch (e: android.database.sqlite.SQLiteException) {

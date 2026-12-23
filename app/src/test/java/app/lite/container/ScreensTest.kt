@@ -218,7 +218,18 @@ class ScreensTest {
         tapText(sheet(), "Tambah kode 2FA")
         shot(sheet(), "$mode-22-2fa-add")
         ShadowDialog.getLatestDialog().dismiss()
+        ShadowDialog.getLatestDialog()?.dismiss()
         TwoFactor.now = { System.currentTimeMillis() }
+        // Where a new tab starts: the start page or a saved page.
+        Db.get(browser).let { d ->
+            d.addBookmark(1, "Toko daring", "https://toko.example")
+            d.addBookmark(1, "Surel kerja", "https://surel.example")
+        }
+        byDescription(content(browser), "Lainnya").performClick()
+        tapText(sheet(), "Tab baru")
+        assertTrue(texts(sheet()).containsAll(listOf("Tab baru", "Halaman awal", "Toko daring", "Surel kerja")))
+        shot(sheet(), "$mode-23-tab-baru")
+        ShadowDialog.getLatestDialog().dismiss()
         byDescription(content(browser), "Bookmark").performClick()
         shot(sheet(), "$mode-8-bookmarks")
         Downloads.items.clear()

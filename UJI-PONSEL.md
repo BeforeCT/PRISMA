@@ -118,6 +118,9 @@ Ini satu-satunya dugaan macet yang belum terukur: saat profil dijeda, cookie dar
 
 19. **Tombol X bilah alamat (0.17.0).** Ketuk bilah alamat di dalam profil: di ujung kanannya muncul X. Ketuk X: alamat kosong, papan ketik tetap terbuka. X hilang saat bilah kosong atau tidak sedang disunting.
 
+20. **Tab baru (0.18.0).** Simpan dua bookmark di sebuah profil. Titik tiga → "Tab baru": muncul "Halaman awal" dan kedua bookmark; ketuk salah satu, tab baru terbuka di alamat itu. Ulangi lewat tombol tab → "Tab baru". Di profil tanpa bookmark, "Tab baru" langsung membuka halaman awal.
+21. **User agent acak (0.18.0).** Edit profil → nyalakan "User agent acak" → buka profil → kunjungi situs penampil user agent (misalnya whatismybrowser.com): model ponsel bukan model ponsel ini, versi Chrome tetap. Tutup dan buka lagi: sama. Profil lain dengan sakelar yang sama: model berbeda (bisa kebetulan sama, ada 20 pilihan). Coba masuk ke satu situs yang biasa dipakai untuk memastikan tidak ditolak.
+
 ## Yang perlu dilaporkan
 
 Nomor langkah yang gagal, apa yang terlihat, laporan crash kalau ada, dan angka dari langkah 2.1, 3.4, 4.3, dan 6.1.

@@ -620,7 +620,6 @@ class TwoFactorTest {
         val sql = db.writableDatabase
         sql.execSQL("DROP TABLE totp")
         db.onUpgrade(sql, 10, Db.VERSION)
-        assertEquals(11, Db.VERSION)
         assertTrue(db.totps(id).isEmpty())
         Totp.add(db, id, Totp.parse(rfc32, "Baru"))
         assertEquals("287082", Totp.code(Totp.secret(db.totps(id).single())!!, 59_000))

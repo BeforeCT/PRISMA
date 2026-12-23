@@ -14,6 +14,78 @@ import java.util.Random
 /** Shared pieces of the tests that poke at screens: finding views, random text, random presses. */
 object Monkey {
     fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** When [idle] was entered by [run], in real time; 0 while it is not in it. */
+    @Volatile private var idling = 0L
+
+    private fun field(o: Any, name: String): Any? {
+        var c: Class<*>? = o.javaClass
+        while (c != null) {
+            try {
+                return c.getDeclaredField(name).apply { isAccessible = true }.get(o)
+            } catch (_: NoSuchFieldException) {
+                c = c.superclass
+            }
+        }
+        return "?"
+    }
+
+    private fun describe(o: Any?, depth: Int = 0): String {
+        if (o == null) return "null"
+        val pad = "  ".repeat(depth + 1)
+        val out = StringBuilder(o.javaClass.name)
+        if (o is android.animation.Animator) {
+            out.append(" duration=${o.duration} delay=${o.startDelay} started=${o.isStarted} running=${o.isRunning} paused=${o.isPaused}")
+            if (o is android.animation.ValueAnimator) out.append(" repeat=${o.repeatCount} startTime=${field(o, "mStartTime")} fraction=${o.animatedFraction} values=${o.values?.joinToString { it.propertyName ?: "-" }}")
+            if (o is android.animation.ObjectAnimator) out.append(" target=${o.target?.javaClass?.name}")
+            out.append(" listeners=${o.listeners?.joinToString { it.javaClass.name }}")
+            if (o is android.animation.AnimatorSet) for (child in o.childAnimations) out.append("\n$pad").append(describe(child, depth + 1))
+        }
+        return out.toString()
+    }
+
+    /**
+     * Keeps the things being animated alive until [run] is over, and stops a group of animations
+     * that has already lost one. Android 8 (API 26) holds what an animation changes only weakly.
+     * When a pressed row's highlight is thrown away mid-fade (its dialog was closed) and the
+     * garbage collector takes it, the fade stops itself but the group it belongs to never ends,
+     * and it asks for a new frame for ever: [idle] then never returns. Whether that happens
+     * depends on when the collector runs, which is why such a run hung only now and then.
+     */
+    private fun settle(handler: Any?, keep: MutableList<Any>) {
+        if (handler == null) return
+        fun alive(a: Any?): Boolean = when (a) {
+            is android.animation.AnimatorSet -> a.childAnimations.map { alive(it) }.all { it }
+            is android.animation.ObjectAnimator -> a.target?.also { keep.add(it) } != null
+            else -> true
+        }
+        try {
+            for (c in ArrayList(field(handler, "mAnimationCallbacks") as List<*>)) if (!alive(c)) (c as? android.animation.Animator)?.cancel()
+        } catch (_: ClassCastException) {
+        }
+    }
+
+    /**
+     * Watches [run] from a second thread. A screen that never stops asking for frames keeps
+     * [idle] from returning; when that has lasted a minute this writes what is being animated
+     * to build/monkey-anim.log, so a run that never ends says why.
+     */
+    private fun watch(handler: Any?) = Thread {
+        while (true) {
+            Thread.sleep(5000)
+            val since = idling
+            if (since != 0L && System.currentTimeMillis() - since > 60_000 && handler != null) {
+                val text = StringBuilder("idle() has not returned for a minute. Clock ${android.os.SystemClock.uptimeMillis()} ms. Animation callbacks:\n")
+                try {
+                    for (c in ArrayList(field(handler, "mAnimationCallbacks") as List<*>)) text.append("- ").append(describe(c)).append('\n')
+                } catch (e: Exception) {
+                    text.append("could not read them: $e\n")
+                }
+                java.io.File("build/monkey-anim.log").writeText(text.toString())
+                return@Thread
+            }
+        }
+    }.apply { isDaemon = true; start() }
     fun content(a: Activity): View = a.findViewById(android.R.id.content)
     fun dialog() = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
 
@@ -114,6 +186,13 @@ object Monkey {
      * number of presses made.
      */
     fun run(activity: Activity, steps: Int, seed: Long, skip: List<String>): Int {
+        val handler = try {
+            Class.forName("android.animation.AnimationHandler").getMethod("getInstance").invoke(null)
+        } catch (_: Exception) {
+            null
+        }
+        val keep = ArrayList<Any>()
+        watch(handler)
         val rnd = Random(seed)
         var presses = 0
         repeat(steps) {
@@ -134,12 +213,18 @@ object Monkey {
                 else -> {
                     val c = clickables(root).filter { v -> skip.none { label(v).contains(it) } }
                     if (c.isNotEmpty()) {
-                        c[rnd.nextInt(c.size)].performClick()
+                        val v = c[rnd.nextInt(c.size)]
+                        // The last line of this file names the press a run that never came back was on.
+                        java.io.File("build/monkey.log").appendText("${activity.javaClass.simpleName} sdk=${android.os.Build.VERSION.SDK_INT} seed=$seed press=$presses dialog=${dlg != null} '${label(v)}'\n")
+                        v.performClick()
                         presses++
                     }
                 }
             }
+            settle(handler, keep)
+            idling = System.currentTimeMillis()
             idle()
+            idling = 0L
         }
         return presses
     }

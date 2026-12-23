@@ -19,8 +19,8 @@ android {
         applicationId = "app.lite.container"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.17.0"
+        versionCode = 30
+        versionName = "0.18.0"
     }
 
     signingConfigs {

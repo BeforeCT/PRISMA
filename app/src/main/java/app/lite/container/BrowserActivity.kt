@@ -808,13 +808,17 @@ class BrowserActivity : Activity() {
     /** Sets the user agent (and, where WebView allows, its client hints) for mobile or desktop mode. */
     private fun applyDesktop(w: WebView, desktop: Boolean) {
         val s = w.settings
-        val ua = Desktop.effectiveUa(profile.ua, desktop, android.webkit.WebSettings.getDefaultUserAgent(this))
+        val own = android.webkit.WebSettings.getDefaultUserAgent(this)
+        val drawn = if (profile.uaRandom) RandomUa.of(profile.fpSeed, own) else null
+        val ua = Desktop.effectiveUa(drawn?.ua ?: profile.ua, desktop, own)
         s.userAgentString = ua.ifEmpty { null }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             try {
                 val now = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(s)
                 val meta = androidx.webkit.UserAgentMetadata.Builder(now).setMobile(!desktop)
                 if (desktop) meta.setPlatform("Linux").setModel("")
+                // The hints a page can ask for name the same phone as the user agent does.
+                else if (drawn != null) meta.setModel(drawn.model).setPlatformVersion("${drawn.android}.0.0")
                 androidx.webkit.WebSettingsCompat.setUserAgentMetadata(s, meta.build())
             } catch (_: RuntimeException) {
                 // Client hints stay as they were; the user-agent string above still applies.
@@ -890,6 +894,16 @@ class BrowserActivity : Activity() {
     private fun showProgress(p: Int) {
         progress.progress = p
         progress.visibility = if (p >= 100) View.INVISIBLE else View.VISIBLE
+    }
+
+    /**
+     * "Tab baru": with pages saved, asks whether to start at the start page or at one of them;
+     * with none saved there is nothing to ask and the start page opens at once.
+     */
+    private fun newTabSheet() {
+        val choices = Web.newTabChoices(home, Db.get(this).bookmarks(profile.id))
+        if (choices.isEmpty()) newTab(home)
+        else actionSheet("Tab baru", null, choices.map { (label, url) -> Choice(label) { newTab(url) } })
     }
 
     private fun newTab(url: String) {
@@ -1084,7 +1098,7 @@ class BrowserActivity : Activity() {
                 }
             })
         }
-        sheet.add(group, 12).action("Tab baru") { newTab(home) }.cancel("Selesai").show()
+        sheet.add(group, 12).action("Tab baru") { newTabSheet() }.cancel("Selesai").show()
     }
 
     private fun go(input: String) {
@@ -1129,7 +1143,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun moreMenu() = actionSheet(profile.name, null, listOf(
-        Choice("Tab baru") { newTab(home) },
+        Choice("Tab baru") { newTabSheet() },
         Choice("Bookmark") { bookmarkSheet() },
         Choice("Unduhan") { downloadSheet() },
         Choice(proxyLabel()) { proxyMenu() },
